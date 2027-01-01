@@ -185,7 +185,7 @@ function detectChatGPTTheme(): 'light' | 'dark' {
   const bg = getComputedStyle(document.body).backgroundColor || getComputedStyle(root).backgroundColor;
   const match = bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
   if (match) {
-    const [r,g,b] = match.slice(1).map(Number);
+    const r = Number(match[1] ?? 0), g = Number(match[2] ?? 0), b = Number(match[3] ?? 0);
     if ((r*299+g*587+b*114)/1000 < 128) return 'dark';
   }
   return 'light';
