@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 
 type ThemeMode = 'auto' | 'light' | 'dark';
 type Settings = { theme: ThemeMode; autoSend: boolean };
+type TraceEntry = { at: number; level: 'debug' | 'info' | 'warn' | 'error'; stage: string; message: string; elapsedMs?: number; meta?: Record<string, unknown> };
 const KEY = 'queueit.settings';
 const defaults: Settings = { theme: 'auto', autoSend: true };
 
@@ -10,6 +11,9 @@ export default function App() {
   const [site, setSite] = useState('Open a ChatGPT tab to use QueueIt.');
   const [saved, setSaved] = useState(false);
   const [pageTheme, setPageTheme] = useState<'light' | 'dark'>('light');
+  const [trace, setTrace] = useState<TraceEntry[]>([]);
+  const [diagnosticStatus, setDiagnosticStatus] = useState('No delivery trace loaded.');
+  const [tabId, setTabId] = useState<number | null>(null);
 
   useEffect(() => {
     void browser.storage.local.get(KEY).then(data => {
@@ -19,11 +23,14 @@ export default function App() {
     void browser.tabs.query({ active: true, currentWindow: true }).then(async ([tab]) => {
       const url = tab?.url ?? '';
       if (tab?.id && (url.startsWith('https://chatgpt.com/') || url.startsWith('https://chat.openai.com/'))) {
+        setTabId(tab.id);
         setSite('QueueIt is active in this ChatGPT tab.');
         try {
           const result = await browser.tabs.sendMessage(tab.id, { type: 'QUEUEIT_GET_THEME' }) as { theme?: 'light' | 'dark' };
           if (result?.theme) setPageTheme(result.theme);
-        } catch { /* The page may need a reload after installing QueueIt. */ }
+          const diagnostics = await browser.tabs.sendMessage(tab.id, { type: 'QUEUEIT_GET_DIAGNOSTICS' }) as { trace?: TraceEntry[]; state?: { status?: string; message?: string; itemCount?: number; currentIndex?: number } };
+          if (diagnostics?.trace) { setTrace(diagnostics.trace.slice(-100).reverse()); setDiagnosticStatus(`${diagnostics.state?.status ?? 'unknown'} · ${diagnostics.state?.message ?? 'Queue state loaded'}`); }
+        } catch (error) { setDiagnosticStatus(`Cannot read page diagnostics. Reload the ChatGPT tab. ${String(error)}`); }
       } else {
         setSite('Open ChatGPT in a tab to start queuing prompts.');
       }
@@ -33,6 +40,14 @@ export default function App() {
   useEffect(() => {
     document.documentElement.dataset.theme = settings.theme === 'auto' ? pageTheme : settings.theme;
   }, [settings.theme, pageTheme]);
+
+  function exportDiagnostics() {
+    const payload = { exportedAt: new Date().toISOString(), tabId, extension: 'QueueIt', trace };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a'); anchor.href = url; anchor.download = `queueit-diagnostics-${Date.now()}.json`; anchor.click();
+    URL.revokeObjectURL(url);
+  }
 
   async function updateSettings(patch: Partial<Settings>) {
     const next = { ...settings, ...patch };
