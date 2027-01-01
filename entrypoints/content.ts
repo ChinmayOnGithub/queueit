@@ -320,21 +320,28 @@ async function processItem(item: QueueItem): Promise<'completed' | 'not-sent' | 
   const composer = findComposer();
   const send = sendButton();
   if (!composer || !send || send.disabled || readComposer(composer)) return 'not-sent';
-  const oldUsers = userMessages().length;
+  // Snapshot both node identity and text before touching the composer. ChatGPT can
+  // update/recycle a turn node in place, so a count-only check can miss a real send.
+  const oldUserText = new Map(userMessages().map(node => [node, (node.innerText || node.textContent || '').replace(/\\u00a0/g, ' ').replace(/\\s+/g, ' ').trim()]));
   const oldAssistants = assistantMessages().length;
+  const expectedPrompt = item.text.replace(/\\u00a0/g, ' ').replace(/\\s+/g, ' ').trim();
+  if (!expectedPrompt) return 'not-sent';
   setComposer(composer, item.text);
   await sleep(300);
   const updated = sendButton();
   if (!updated || updated.disabled || readComposer(composer) !== item.text.trim()) return 'not-sent';
+  // A successful click is only an attempt. Do not acknowledge until the exact
+  // prompt is visible in a user turn that is new or has changed since the snapshot.
   updated.click();
   let submitted = false;
-  for (let i = 0; i < 40; i++) {
+  for (let i = 0; i < 80; i++) {
     const userList = userMessages();
-    const latestUser = userList.at(-1)?.innerText?.trim() ?? '';
-    if ((userList.length > oldUsers && latestUser.includes(item.text.trim())) || (!readComposer(findComposer() ?? composer) && userList.length > oldUsers)) {
-      submitted = true;
-      break;
-    }
+    submitted = userList.some(node => {
+      const currentText = (node.innerText || node.textContent || '').replace(/\\u00a0/g, ' ').replace(/\\s+/g, ' ').trim();
+      if (!currentText || !currentText.includes(expectedPrompt)) return false;
+      return !oldUserText.has(node) || oldUserText.get(node) !== currentText;
+    });
+    if (submitted) break;
     await sleep(250);
   }
   if (!submitted) return 'not-sent';
