@@ -1,7 +1,12 @@
 type ItemStatus = 'pending' | 'sending' | 'completed' | 'blocked';
 type QueueItem = { id: string; text: string; status: ItemStatus };
-type QueueState = { status: 'idle' | 'running' | 'paused' | 'stopped' | 'completed' | 'blocked'; items: QueueItem[]; currentIndex: number; message?: string; updatedAt: number };
-const KEY = 'queueit.state';
+type QueueState = { status: 'idle' | 'running' | 'paused' | 'stopped' | 'completed' | 'blocked'; items: QueueItem[]; currentIndex: number; message?: string; updatedAt: number; conversationUrl?: string };
+const SETTINGS_KEY = 'queueit.settings';
+let stateKey = 'queueit.state.unbound';
+let themeMode: 'auto' | 'light' | 'dark' = 'auto';
+let boundTabId: number | null = null;
+let boundUrl = location.href;
+let initialized = false;
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 let state: QueueState = { status: 'idle', items: [], currentIndex: 0, updatedAt: Date.now() };
 let running = false;
@@ -19,7 +24,7 @@ let previousStopDisplay = '';
 
 async function persist() {
   state.updatedAt = Date.now();
-  await browser.storage.local.set({ [KEY]: state });
+  await browser.storage.local.set({ [stateKey]: state });
   renderCards();
 }
 function findComposer(): HTMLElement | null {
@@ -103,7 +108,7 @@ function ensureHost() {
   shadow = host.attachShadow({ mode: 'open' });
   const style = document.createElement('style');
   style.textContent = `
-    :host{color-scheme:light dark;font-family:ui-sans-serif,-apple-system,system-ui,'Segoe UI',sans-serif}*{box-sizing:border-box}
+    :host{color-scheme:light;font-family:ui-sans-serif,-apple-system,system-ui,'Segoe UI',sans-serif}*{box-sizing:border-box}
     .queue-cards{position:fixed;right:18px;bottom:18px;display:flex;flex-direction:column;align-items:flex-end;gap:8px;max-width:min(360px,calc(100vw - 24px));pointer-events:none}
     .queue-card{pointer-events:auto;width:320px;max-width:100%;background:#fff;color:#0d0d0d;border:1px solid #e8e8e8;border-radius:16px;box-shadow:0 6px 24px #0002;overflow:hidden}
     .card-head{display:flex;align-items:center;gap:8px;padding:9px 11px;min-height:40px}
@@ -121,9 +126,10 @@ function ensureHost() {
     .edit-actions{display:flex;justify-content:flex-end;gap:12px;padding-top:6px}
     .edit-actions .save{font-weight:650;color:inherit}
     .queue-card[data-current=true] .number{background:#e8f5ec;color:#00a240}
-    @media(prefers-color-scheme:dark){.queue-card{background:#212121;color:#fff;border-color:#414141}.number{background:#414141;color:#fff}.state,.card-actions button{color:#cdcdcd}.expanded{border-color:#414141}.edit-box textarea{border-color:#555}.queue-card[data-current=true] .number{background:#153b25;color:#72d99a}}
+    :host([data-theme=dark]) .queue-card{background:#212121;color:#fff;border-color:#414141}:host([data-theme=dark]) .number{background:#414141;color:#fff}:host([data-theme=dark]) .state,[data-theme=dark] .card-actions button{color:#cdcdcd}:host([data-theme=dark]) .expanded{border-color:#414141}:host([data-theme=dark]) .edit-box textarea{border-color:#555}:host([data-theme=dark]) .queue-card[data-current=true] .number{background:#153b25;color:#72d99a}
     @media(max-width:520px){.queue-cards{right:8px;bottom:8px}.queue-card{width:min(320px,calc(100vw - 16px))}}
   `;
+  syncTheme();
   cards = document.createElement('div');
   cards.className = 'queue-cards';
   shadow.append(style, cards);
@@ -131,7 +137,7 @@ function ensureHost() {
   if (!document.getElementById('queueit-composer-style')) {
     const pageStyle = document.createElement('style');
     pageStyle.id = 'queueit-composer-style';
-    pageStyle.textContent = `#queueit-composer-actions{display:flex;align-items:center;gap:0;margin:0 6px 0 4px;border-radius:9999px;overflow:hidden;background:#0d0d0d;color:#fff;height:36px;box-shadow:0 1px 3px #0002;flex:none;z-index:3}#queueit-composer-actions button{height:36px;border:0;background:transparent;color:#fff;font:600 13px/20px ui-sans-serif,-apple-system,system-ui,sans-serif;padding:0 13px;cursor:pointer}#queueit-composer-actions .action-main{border-right:1px solid #ffffff44}#queueit-composer-actions button:disabled{opacity:.5;cursor:not-allowed}@media(prefers-color-scheme:dark){#queueit-composer-actions{background:#fff}#queueit-composer-actions button{color:#0d0d0d}}`;
+    pageStyle.textContent = `#queueit-composer-actions{display:flex;align-items:center;gap:0;margin:0 6px 0 4px;border-radius:9999px;overflow:hidden;background:#0d0d0d;color:#fff;height:36px;box-shadow:0 1px 3px #0002;flex:none;z-index:3}#queueit-composer-actions button{height:36px;border:0;background:transparent;color:#fff;font:600 13px/20px ui-sans-serif,-apple-system,system-ui,sans-serif;padding:0 13px;cursor:pointer}#queueit-composer-actions .action-main{border-right:1px solid #ffffff44}#queueit-composer-actions button:disabled{opacity:.5;cursor:not-allowed}[data-queueit-theme=dark] #queueit-composer-actions{background:#fff}[data-queueit-theme=dark] #queueit-composer-actions button{color:#0d0d0d}`;
     (document.head ?? document.documentElement).append(pageStyle);
   }
 }
@@ -171,12 +177,31 @@ function renderCards() {
     }));
   });
 }
+function detectChatGPTTheme(): 'light' | 'dark' {
+  const root = document.documentElement;
+  const declared = `${root.getAttribute('data-theme') ?? ''} ${root.className}`.toLowerCase();
+  if (declared.includes('dark')) return 'dark';
+  if (declared.includes('light')) return 'light';
+  const bg = getComputedStyle(document.body).backgroundColor || getComputedStyle(root).backgroundColor;
+  const match = bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+  if (match) {
+    const r = Number(match[1] ?? 0), g = Number(match[2] ?? 0), b = Number(match[3] ?? 0);
+    if ((r*299+g*587+b*114)/1000 < 128) return 'dark';
+  }
+  return 'light';
+}
+function syncTheme() {
+  const theme = themeMode === 'auto' ? detectChatGPTTheme() : themeMode;
+  if (host) host.dataset.theme = theme;
+  document.documentElement?.setAttribute('data-queueit-theme', theme);
+}
 function restoreNativeStop() {
   if (hiddenStopButton?.isConnected) hiddenStopButton.style.display = previousStopDisplay;
   hiddenStopButton = null;
   previousStopDisplay = '';
 }
 function ensureComposerActions() {
+  if (!initialized) return;
   const form = composerForm();
   const composer = findComposer();
   if (!form || !composer) { composerActions?.remove(); composerActions = null; restoreNativeStop(); return; }
@@ -215,6 +240,7 @@ function ensureComposerActions() {
   composerActions.querySelector<HTMLButtonElement>('.action-send')!.disabled = !hasText || !stopButton();
 }
 function captureDraft(composer: HTMLElement) {
+  if (!initialized) return;
   const text = readComposer(composer);
   if (!text) return;
   setComposer(composer, '');
@@ -253,9 +279,10 @@ function editItem(id: string, text: string) {
   if (item.status === 'blocked') { item.status = 'pending'; if (state.status === 'blocked') state.status = 'paused'; }
   void persist();
 }
-async function waitForReady(): Promise<boolean> {
+function currentConversationUrl() { return `${location.origin}${location.pathname}`; }
+async function waitForReady(expectedUrl: string): Promise<boolean> {
   for (let i = 0; i < 900; i++) {
-    if (!running || pauseRequested || stopRequested) return false;
+    if (!running || pauseRequested || stopRequested || currentConversationUrl() !== expectedUrl) return false;
     const composer = findComposer();
     if (composer && !isGenerating() && !readComposer(composer)) return true;
     await sleep(350);
@@ -263,7 +290,8 @@ async function waitForReady(): Promise<boolean> {
   return false;
 }
 async function processItem(item: QueueItem): Promise<'completed' | 'not-sent' | 'uncertain'> {
-  if (!(await waitForReady())) return 'not-sent';
+  const expectedUrl = state.conversationUrl ?? currentConversationUrl();
+  if (currentConversationUrl() !== expectedUrl || !(await waitForReady(expectedUrl))) return 'not-sent';
   const composer = findComposer();
   const send = sendButton();
   if (!composer || !send || send.disabled || readComposer(composer)) return 'not-sent';
@@ -292,6 +320,13 @@ async function processItem(item: QueueItem): Promise<'completed' | 'not-sent' | 
   let lastText = '';
   let stableAt = 0;
   for (let i = 0; i < 1800; i++) {
+    const currentUrl = currentConversationUrl();
+    if (currentUrl !== expectedUrl) {
+      if (expectedUrl.endsWith('/') && new URL(currentUrl).pathname.startsWith('/c/')) {
+        state.conversationUrl = currentUrl;
+        await persist();
+      } else return 'uncertain';
+    }
     const messages = assistantMessages();
     const last = messages.at(-1);
     const text = last?.innerText?.trim() ?? '';
@@ -306,6 +341,13 @@ async function processItem(item: QueueItem): Promise<'completed' | 'not-sent' | 
 }
 async function startQueue() {
   if (loop || running) return;
+  if (state.conversationUrl && state.conversationUrl !== currentConversationUrl()) {
+    state.status = 'blocked';
+    state.message = 'This queue belongs to a different ChatGPT conversation. Return to that chat before resuming.';
+    await persist();
+    return;
+  }
+  state.conversationUrl ??= currentConversationUrl();
   running = true;
   pauseRequested = false;
   stopRequested = false;
@@ -383,8 +425,16 @@ export default defineContentScript({
   runAt: 'document_idle',
   main() {
     ensureHost();
-    void browser.storage.local.get(KEY).then(data => {
-      const saved = data[KEY] as QueueState | undefined;
+    void (async () => {
+      const context = await browser.runtime.sendMessage({ type: 'QUEUEIT_GET_TAB_CONTEXT' }) as { tabId?: number } | undefined;
+      boundTabId = typeof context?.tabId === 'number' ? context.tabId : null;
+      stateKey = `queueit.state.tab.${boundTabId ?? 'fallback'}`;
+      const settingsData = await browser.storage.local.get(SETTINGS_KEY);
+      const settings = settingsData[SETTINGS_KEY] as { theme?: 'auto' | 'light' | 'dark' } | undefined;
+      themeMode = settings?.theme ?? 'auto';
+      syncTheme();
+      const data = await browser.storage.local.get(stateKey);
+      const saved = data[stateKey] as QueueState | undefined;
       if (saved) {
         state = saved;
         if (state.status === 'running') {
@@ -395,20 +445,30 @@ export default defineContentScript({
           void persist();
         }
       }
+      initialized = true;
       renderCards();
-    }).catch(error => console.error('[QueueIt] Could not restore queue state', error));
+      ensureComposerActions();
+    })().catch(error => console.error('[QueueIt] Could not restore queue state', error));
+    browser.storage.onChanged.addListener((changes: Record<string, { newValue?: unknown }>, areaName: string) => {
+      if (areaName === 'local' && changes[SETTINGS_KEY]) {
+        const settings = changes[SETTINGS_KEY].newValue as { theme?: 'auto' | 'light' | 'dark' } | undefined;
+        themeMode = settings?.theme ?? 'auto';
+        syncTheme();
+      }
+    });
     browser.runtime.onMessage.addListener((message: { type?: string; id?: string; text?: string }) => {
+      if (message?.type === 'QUEUEIT_GET_THEME') return Promise.resolve({ theme: detectChatGPTTheme() });
       if (message?.type?.startsWith('QUEUEIT_')) { handleCommand(message); return Promise.resolve({ ok: true }); }
       return undefined;
     });
     observer = new MutationObserver(() => ensureComposerActions());
     observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-label', 'disabled', 'data-testid'] });
-    refreshTimer = window.setInterval(() => ensureComposerActions(), 700);
+    refreshTimer = window.setInterval(() => { ensureComposerActions(); syncTheme(); }, 700);
     document.addEventListener('keydown', event => {
       if (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
       if (event.key !== 'Tab' && event.key !== 'Enter') return;
       const composer = findComposer();
-      if (!composer || !(event.target instanceof Node) || !composer.contains(event.target) || !isGenerating()) return;
+      if (!initialized || !composer || !(event.target instanceof Node) || !composer.contains(event.target) || !isGenerating()) return;
       const text = readComposer(composer);
       if (!text) return;
       event.preventDefault();

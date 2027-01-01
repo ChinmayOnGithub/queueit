@@ -1,95 +1,74 @@
 import { useEffect, useState } from 'react';
 
-type Item = { id: string; text: string; status: 'pending' | 'sending' | 'completed' | 'blocked' };
-type State = { status: string; items: Item[]; currentIndex: number; message?: string };
-const KEY = 'queueit.state';
-const empty: State = { status: 'idle', items: [], currentIndex: 0 };
+type ThemeMode = 'auto' | 'light' | 'dark';
+type Settings = { theme: ThemeMode };
+const KEY = 'queueit.settings';
+const defaults: Settings = { theme: 'auto' };
 
 export default function App() {
-  const [queue, setQueue] = useState<State>(empty);
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [editing, setEditing] = useState<string | null>(null);
-  const [draft, setDraft] = useState('');
-
-  async function refresh() {
-    const data = await browser.storage.local.get(KEY);
-    setQueue((data[KEY] as State | undefined) ?? empty);
-  }
+  const [settings, setSettings] = useState<Settings>(defaults);
+  const [site, setSite] = useState('Open a ChatGPT tab to use QueueIt.');
+  const [saved, setSaved] = useState(false);
+  const [pageTheme, setPageTheme] = useState<'light' | 'dark'>('light');
 
   useEffect(() => {
-    void refresh();
-    const listener = (changes: Record<string, { newValue?: unknown }>) => {
-      if (changes[KEY]?.newValue) setQueue(changes[KEY].newValue as State);
-    };
-    browser.storage.onChanged.addListener(listener);
-    return () => browser.storage.onChanged.removeListener(listener);
+    void browser.storage.local.get(KEY).then(data => {
+      const value = data[KEY] as Partial<Settings> | undefined;
+      setSettings({ theme: value?.theme === 'light' || value?.theme === 'dark' ? value.theme : 'auto' });
+    });
+    void browser.tabs.query({ active: true, currentWindow: true }).then(async ([tab]) => {
+      const url = tab?.url ?? '';
+      if (tab?.id && (url.startsWith('https://chatgpt.com/') || url.startsWith('https://chat.openai.com/'))) {
+        setSite('QueueIt is active in this ChatGPT tab.');
+        try {
+          const result = await browser.tabs.sendMessage(tab.id, { type: 'QUEUEIT_GET_THEME' }) as { theme?: 'light' | 'dark' };
+          if (result?.theme) setPageTheme(result.theme);
+        } catch { /* The page may need a reload after installing QueueIt. */ }
+      } else {
+        setSite('Open ChatGPT in a tab to start queuing prompts.');
+      }
+    });
   }, []);
 
-  async function command(type: string, payload: Record<string, string> = {}) {
-    setError('');
-    setBusy(true);
-    try {
-      const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
-      const url = tab?.url ?? '';
-      if (!tab?.id || !(url.startsWith('https://chatgpt.com/') || url.startsWith('https://chat.openai.com/'))) {
-        setError('Open ChatGPT in the active tab to manage this queue.');
-        return;
-      }
-      const result = await browser.tabs.sendMessage(tab.id, { type, ...payload });
-      if (result?.error) setError(result.error);
-      await refresh();
-    } catch {
-      setError('QueueIt could not reach this ChatGPT tab. Reload the tab and try again.');
-    } finally {
-      setBusy(false);
-    }
-  }
+  useEffect(() => {
+    document.documentElement.dataset.theme = settings.theme === 'auto' ? pageTheme : settings.theme;
+  }, [settings.theme, pageTheme]);
 
-  function beginEdit(item: Item) {
-    setEditing(item.id);
-    setDraft(item.text);
+  async function updateTheme(theme: ThemeMode) {
+    const next = { ...settings, theme };
+    setSettings(next);
+    await browser.storage.local.set({ [KEY]: next });
+    setSaved(true);
+    window.setTimeout(() => setSaved(false), 1400);
   }
-  async function saveEdit(id: string) {
-    if (!draft.trim()) return;
-    await command('QUEUEIT_EDIT', { id, text: draft.trim() });
-    setEditing(null);
-  }
-
-  const running = queue.status === 'running';
-  const remaining = queue.items.some(item => item.status !== 'completed');
-  const pending = queue.items.filter(item => item.status !== 'completed');
 
   return <main>
     <header>
       <div className="brand-mark">Q</div>
-      <div className="brand-copy"><h1>QueueIt</h1><p>ChatGPT prompt queue</p></div>
-      <span className={`status-dot ${running ? 'live' : ''}`} />
+      <div className="brand-copy"><h1>QueueIt</h1><p>Prompt queue settings</p></div>
     </header>
 
-    <section className="queue-section">
-      <div className="section-heading"><h2>Queue</h2><span>{pending.length} remaining · {queue.items.length} total</span></div>
-      {queue.items.length === 0 ? <div className="empty">No prompts queued. Type in ChatGPT while it responds and press Enter or Tab to queue the draft.</div> :
-        <ol>{queue.items.map((item, index) => <li key={item.id}>
-          <span className={`item-state ${item.status}`}>{item.status === 'completed' ? '✓' : index + 1}</span>
-          <div className="item-copy">
-            {editing === item.id
-              ? <><textarea className="edit-input" value={draft} onChange={event => setDraft(event.target.value)} /><div className="item-actions"><button disabled={busy || !draft.trim()} onClick={() => void saveEdit(item.id)}>Save</button><button className="text-button" onClick={() => setEditing(null)}>Cancel</button></div></>
-              : <><p>{item.text}</p><small>{item.status === 'sending' ? 'Waiting for response' : item.status}</small>{item.status !== 'sending' && <div className="item-actions"><button disabled={busy} onClick={() => beginEdit(item)}>Edit</button><button className="text-button" disabled={busy} onClick={() => void command('QUEUEIT_DELETE', { id: item.id })}>Delete</button></div>}</>}
-          </div>
-        </li>)}</ol>}
+    <section className="status-panel">
+      <span className="status-dot" />
+      <p>{site}</p>
     </section>
 
-    <div className="queue-status"><span className={`status-dot ${running ? 'live' : ''}`} /><strong>{queue.status === 'running' ? 'Running' : queue.status === 'paused' ? 'Paused' : queue.status === 'blocked' ? 'Needs review' : queue.status === 'completed' ? 'Completed' : 'Ready'}</strong></div>
-    {queue.message && <p className={`message ${queue.status === 'blocked' ? 'warning' : ''}`}>{queue.message}</p>}
-    {error && <p className="message warning">{error}</p>}
+    <section className="settings-section">
+      <div className="section-heading"><h2>Appearance</h2><span>ChatGPT page and queue cards</span></div>
+      <label htmlFor="theme">Theme</label>
+      <select id="theme" value={settings.theme} onChange={event => void updateTheme(event.target.value as ThemeMode)}>
+        <option value="auto">Match ChatGPT</option>
+        <option value="light">Light</option>
+        <option value="dark">Dark</option>
+      </select>
+      <p className="help">Match ChatGPT reads the theme used by the current chat page. Light and Dark override it.</p>
+      <p className="saved" aria-live="polite">{saved ? 'Settings saved' : 'Settings are saved on this device.'}</p>
+    </section>
 
-    <footer>
-      {running
-        ? <button className="secondary" disabled={busy} onClick={() => void command('QUEUEIT_PAUSE')}>Pause</button>
-        : <button className="primary" disabled={busy || !remaining || queue.status === 'blocked'} onClick={() => void command('QUEUEIT_START')}>{queue.status === 'paused' ? 'Resume queue' : 'Start queue'}</button>}
-      <button className="text-button" disabled={busy || !queue.items.length || !running} onClick={() => void command('QUEUEIT_STOP')}>Stop</button>
-      {queue.status === 'blocked' && <button className="secondary" disabled={busy} onClick={() => void command('QUEUEIT_RETRY')}>Retry after checking</button>}
-    </footer>
+    <section className="settings-section">
+      <div className="section-heading"><h2>How queues work</h2></div>
+      <p className="help">Each browser tab keeps its own queue. You can run queues in separate ChatGPT tabs at the same time. The popup only holds settings; prompt lists stay inside their chat tabs.</p>
+    </section>
+    <footer><span>QueueIt · Local storage only</span></footer>
   </main>;
 }
