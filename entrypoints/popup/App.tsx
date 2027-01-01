@@ -33,7 +33,7 @@ export default function App() {
           const result = await browser.tabs.sendMessage(tab.id, { type: 'QUEUEIT_GET_THEME' }) as { theme?: 'light' | 'dark' };
           if (result?.theme) setPageTheme(result.theme);
           const diagnostics = await browser.tabs.sendMessage(tab.id, { type: 'QUEUEIT_GET_DIAGNOSTICS' }) as { trace?: TraceEntry[]; state?: { status?: string; message?: string } };
-          if (diagnostics?.trace) { setTrace(diagnostics.trace.slice(-100).reverse()); setDiagnosticStatus(`${diagnostics.state?.status ?? 'unknown'} · ${diagnostics.state?.message ?? 'Queue state loaded'}`); }
+          if (diagnostics?.trace) { setTrace(diagnostics.trace.slice(-250).reverse()); setDiagnosticStatus(`${diagnostics.state?.status ?? 'unknown'} · ${diagnostics.state?.message ?? 'Queue state loaded'}`); }
         } catch (error) { setDiagnosticStatus(`Cannot read page diagnostics. Reload the ChatGPT tab. ${String(error)}`); }
       } else setSite('Open ChatGPT in a tab to start queuing prompts.');
     });
@@ -47,7 +47,7 @@ export default function App() {
     const listener = (changes: Record<string, { newValue?: unknown }>, area: string) => {
       if (area === 'local' && changes[key]) {
         const entries = changes[key].newValue;
-        if (Array.isArray(entries)) setTrace((entries as TraceEntry[]).slice(-100).reverse());
+        if (Array.isArray(entries)) setTrace((entries as TraceEntry[]).slice(-250).reverse());
       }
     };
     browser.storage.onChanged.addListener(listener);
@@ -137,7 +137,7 @@ export default function App() {
     </div>}
 
     {activeTab === 'diagnostics' && <div className="tab-content diagnostics">
-      <div className="section-heading"><h2>Delivery diagnostics</h2><span>{trace.filter(entry => entry.level === 'error' && /^(delivery\\.|queue\\.)/.test(entry.stage)).length} errors · {trace.length} events</span></div>
+      <div className="section-heading"><h2>Delivery diagnostics</h2><span>{trace.filter(entry => entry.level === 'error').length} errors · {trace.length} events</span></div>
       <p className="help" aria-live="polite">{diagnosticStatus}</p>
       <div className="diagnostic-actions"><button type="button" onClick={() => void copyDiagnostics()} disabled={!trace.length}>Copy all</button><button type="button" onClick={exportDiagnostics} disabled={!trace.length}>Export JSON</button><button type="button" onClick={() => { setTrace([]); setDiagnosticStatus('View cleared. Stored trace remains available in the chat tab.'); }}>Clear view</button></div>
       <div className="trace-list" aria-live="polite">{trace.length ? trace.slice(0, 250).map((entry, index) => <article className={`trace-entry trace-${entry.level}`} key={`${entry.at}-${index}`}><div><strong>{entry.stage}</strong><time>{new Date(entry.at).toLocaleTimeString()}</time></div><p>{entry.message}</p>{entry.meta && <pre>{JSON.stringify(entry.meta, null, 2)}</pre>}{entry.elapsedMs !== undefined && <small>{entry.elapsedMs} ms</small>}</article>) : <p className="help">No trace events yet. Queue a prompt to collect a delivery trace.</p>}</div>
