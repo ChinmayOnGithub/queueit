@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 
 type ThemeMode = 'auto' | 'light' | 'dark';
-type Settings = { theme: ThemeMode };
+type Settings = { theme: ThemeMode; autoSend: boolean };
 const KEY = 'queueit.settings';
-const defaults: Settings = { theme: 'auto' };
+const defaults: Settings = { theme: 'auto', autoSend: true };
 
 export default function App() {
   const [settings, setSettings] = useState<Settings>(defaults);
@@ -14,7 +14,7 @@ export default function App() {
   useEffect(() => {
     void browser.storage.local.get(KEY).then(data => {
       const value = data[KEY] as Partial<Settings> | undefined;
-      setSettings({ theme: value?.theme === 'light' || value?.theme === 'dark' ? value.theme : 'auto' });
+      setSettings({ theme: value?.theme === 'light' || value?.theme === 'dark' ? value.theme : 'auto', autoSend: value?.autoSend !== false });
     });
     void browser.tabs.query({ active: true, currentWindow: true }).then(async ([tab]) => {
       const url = tab?.url ?? '';
@@ -34,8 +34,8 @@ export default function App() {
     document.documentElement.dataset.theme = settings.theme === 'auto' ? pageTheme : settings.theme;
   }, [settings.theme, pageTheme]);
 
-  async function updateTheme(theme: ThemeMode) {
-    const next = { ...settings, theme };
+  async function updateSettings(patch: Partial<Settings>) {
+    const next = { ...settings, ...patch };
     setSettings(next);
     await browser.storage.local.set({ [KEY]: next });
     setSaved(true);
@@ -56,13 +56,24 @@ export default function App() {
     <section className="settings-section">
       <div className="section-heading"><h2>Appearance</h2><span>ChatGPT page and queue cards</span></div>
       <label htmlFor="theme">Theme</label>
-      <select id="theme" value={settings.theme} onChange={event => void updateTheme(event.target.value as ThemeMode)}>
+      <select id="theme" value={settings.theme} onChange={event => void updateSettings({ theme: event.target.value as ThemeMode })}>
         <option value="auto">Match ChatGPT</option>
         <option value="light">Light</option>
         <option value="dark">Dark</option>
       </select>
       <p className="help">Match ChatGPT reads the theme used by the current chat page. Light and Dark override it.</p>
       <p className="saved" aria-live="polite">{saved ? 'Settings saved' : 'Settings are saved on this device.'}</p>
+    </section>
+
+    <section className="settings-section">
+      <div className="section-heading"><h2>Queue behaviour</h2></div>
+      <label htmlFor="send-mode">When ChatGPT is ready</label>
+      <select id="send-mode" value={settings.autoSend ? 'auto' : 'approval'} onChange={event => void updateSettings({ autoSend: event.target.value === 'auto' })}>
+        <option value="auto">Send queued prompts automatically</option>
+        <option value="approval">Ask me before each prompt</option>
+      </select>
+      <p className="help">Automatic mode sends each queued prompt as soon as the previous response finishes. Approval mode pauses before each queued prompt until you choose Approve &amp; send.</p>
+      <p className="help">QueueIt still stops if it cannot confirm whether a prompt was sent. That safety check prevents duplicate messages.</p>
     </section>
 
     <section className="settings-section">
