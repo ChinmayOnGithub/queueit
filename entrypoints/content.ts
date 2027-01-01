@@ -1,4 +1,4 @@
-import { classifySubmitObservation, normalizePrompt } from '../lib/delivery-contract';
+import { canSubmitNextPrompt, classifySubmitObservation, normalizePrompt } from '../lib/delivery-contract';
 type ItemStatus = 'pending' | 'approval' | 'sending' | 'completed' | 'blocked';
 type QueueItem = { id: string; text: string; status: ItemStatus; reason?: string };
 type TraceLevel = 'debug' | 'info' | 'warn' | 'error';
@@ -31,6 +31,8 @@ let running = false;
 let pauseRequested = false;
 let stopRequested = false;
 let loop: Promise<void> | null = null;
+const readinessWaiters = new Set<() => void>();
+function wakeReadinessWaiters() { for (const wake of readinessWaiters) wake(); }
 let host: HTMLElement | null = null;
 let shadow: ShadowRoot | null = null;
 let cards: HTMLElement | null = null;
@@ -156,11 +158,7 @@ function isGenerating(): boolean {
 }
 function hasUnansweredUserTurn(): boolean {
   const turns = Array.from(document.querySelectorAll<HTMLElement>('[data-message-author-role="user"], [data-message-author-role="assistant"]'));
-  let lastUserIndex = -1;
-  for (let i = 0; i < turns.length; i++) {
-    const turn = turns[i];
-    if (turn?.getAttribute('data-message-author-role') === 'user') lastUserIndex = i;
-  }
+  const lastUserIndex = turns.map(turn => turn.getAttribute('data-message-author-role')).lastIndexOf('user');
   if (lastUserIndex < 0) return false;
   for (let i = lastUserIndex + 1; i < turns.length; i++) {
     const turn = turns[i];
@@ -168,6 +166,25 @@ function hasUnansweredUserTurn(): boolean {
     if (turn?.getAttribute('data-message-author-role') === 'assistant' && normalizePrompt(turn.innerText || turn.textContent || '')) return false;
   }
   return true;
+}
+function hasAssistantResponseForLatestUser(): boolean {
+  const turns = Array.from(document.querySelectorAll<HTMLElement>('[data-message-author-role="user"], [data-message-author-role="assistant"]'));
+  const lastUserIndex = turns.map(turn => turn.getAttribute('data-message-author-role')).lastIndexOf('user');
+  if (lastUserIndex < 0) return true;
+  const response = turns.slice(lastUserIndex + 1).find(turn => turn.getAttribute('data-message-author-role') === 'assistant');
+  return !!response && !!normalizePrompt(response.innerText || response.textContent || '');
+}
+function hasBusyGenerationIndicator(): boolean {
+  const selectors = ['[aria-busy="true"]', '[data-is-streaming="true"]', '[data-streaming="true"]', '[data-message-status="streaming"]', '[data-message-status="in_progress"]', '[data-testid*="streaming" i]'];
+  for (const selector of selectors) {
+    for (const node of Array.from(document.querySelectorAll<HTMLElement>(selector))) {
+      if (node.closest('#queueit-host')) continue;
+      const rect = node.getBoundingClientRect();
+      const style = getComputedStyle(node);
+      if (rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden') return true;
+    }
+  }
+  return false;
 }
 function findMatchingNewUserTurn(expected: string, previous: Map<HTMLElement, string>): HTMLElement | null {
   return userMessages().find(node => {
@@ -567,7 +584,7 @@ function handleConversationRouteChange() {
   trace('debug', 'lifecycle.route-change', 'ChatGPT URL changed in this tab.', { previousUrl, nextUrl });
   const pending = pendingQueueItems();
   if (pending.length && state.conversationUrl && state.conversationUrl !== nextUrl) {
-    if (running) pauseRequested = true;
+    if (running) { pauseRequested = true; wakeReadinessWaiters(); }
     showConversationChangedPrompt(state.conversationUrl || previousUrl, nextUrl);
     return;
   }
@@ -579,30 +596,81 @@ function handleConversationRouteChange() {
 }
 
 async function waitForReady(expectedUrl: string): Promise<boolean> {
-  let stableResponseText = '';
-  let stableSince = 0;
-  for (let i = 0; i < 900; i++) {
-    if (!running || pauseRequested || stopRequested || !isExpectedConversationActive(expectedUrl)) return false;
-    const composer = findComposer();
-    const generating = isGenerating();
-    const unanswered = hasUnansweredUserTurn();
-    const composerEmpty = !!composer && !readComposer(composer);
-    if (composer && !generating && !unanswered && composerEmpty) {
-      const latestUserExists = userMessages().length > 0;
-      if (!latestUserExists) return true;
-      const latestAssistantText = normalizePrompt(assistantMessages().at(-1)?.innerText || assistantMessages().at(-1)?.textContent || '');
-      // If the Stop control is briefly absent during a UI transition, require the
-      // existing answer to remain unchanged before treating the chat as idle.
-      if (!latestAssistantText) { stableResponseText = ''; stableSince = 0; }
-      else if (latestAssistantText !== stableResponseText) { stableResponseText = latestAssistantText; stableSince = Date.now(); }
-      else if (Date.now() - stableSince >= 2200) return true;
-    } else {
-      stableResponseText = '';
-      stableSince = 0;
-    }
-    await sleep(350);
-  }
-  return false;
+  const startedAt = Date.now();
+  const quietWindowMs = 1800;
+  return await new Promise<boolean>(resolve => {
+    let settled = false;
+    let quietSince = Date.now();
+    let lastSignature = '';
+    let quietTimer = 0;
+    let timeoutTimer = 0;
+    let lastWaitingSignature = '';
+    let observer: MutationObserver;
+    const wake = () => evaluate();
+    const finish = (ready: boolean, reason: string) => {
+      if (settled) return;
+      settled = true;
+      if (quietTimer) clearTimeout(quietTimer);
+      if (timeoutTimer) clearTimeout(timeoutTimer);
+      observer.disconnect();
+      readinessWaiters.delete(wake);
+      trace(ready ? 'info' : 'warn', ready ? 'delivery.ready-gate-open' : 'delivery.ready-gate-closed', reason, {
+        elapsedMs: Date.now() - startedAt,
+        generationActive: isGenerating(),
+        busy: hasBusyGenerationIndicator(),
+        unansweredUserTurn: hasUnansweredUserTurn(),
+        assistantResponsePresent: hasAssistantResponseForLatestUser(),
+        composerPresent: !!findComposer()
+      }, Date.now() - startedAt);
+      resolve(ready);
+    };
+    const evaluate = () => {
+      if (settled) return;
+      if (!running || pauseRequested || stopRequested || !isExpectedConversationActive(expectedUrl)) {
+        finish(false, 'Readiness wait cancelled by queue control or conversation change.');
+        return;
+      }
+      const composer = findComposer();
+      const signals = {
+        generationActive: isGenerating(),
+        busy: hasBusyGenerationIndicator(),
+        unansweredUserTurn: hasUnansweredUserTurn(),
+        composerEmpty: !!composer && !readComposer(composer),
+        assistantResponsePresent: hasAssistantResponseForLatestUser()
+      };
+      const signature = JSON.stringify({
+        ...signals,
+        lastUser: normalizePrompt(userMessages().at(-1)?.innerText || userMessages().at(-1)?.textContent || '').slice(-300),
+        lastAssistant: normalizePrompt(assistantMessages().at(-1)?.innerText || assistantMessages().at(-1)?.textContent || '').slice(-500),
+        composer: composer ? readComposer(composer) : '<missing>'
+      });
+      if (signature !== lastSignature) { lastSignature = signature; quietSince = Date.now(); }
+      if (!canSubmitNextPrompt(signals)) {
+        if (quietTimer) clearTimeout(quietTimer);
+        quietTimer = 0;
+        if (signature !== lastWaitingSignature) {
+          lastWaitingSignature = signature;
+          trace('debug', 'delivery.waiting-for-idle', 'Waiting for ChatGPT generation and the prior assistant turn to finish.', signals);
+        }
+        return;
+      }
+      const remaining = quietWindowMs - (Date.now() - quietSince);
+      if (remaining <= 0) {
+        finish(true, 'ChatGPT is idle, the prior user turn has an assistant response, and the composer is empty.');
+        return;
+      }
+      if (quietTimer) clearTimeout(quietTimer);
+      quietTimer = window.setTimeout(evaluate, remaining);
+    };
+    observer = new MutationObserver(records => {
+      if (records.every(record => (record.target instanceof Element ? record.target : record.target.parentElement)?.closest('#queueit-host'))) return;
+      evaluate();
+    });
+    observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['aria-busy', 'aria-label', 'data-testid', 'data-is-streaming', 'data-streaming', 'data-message-status', 'disabled'] });
+    readinessWaiters.add(wake);
+    timeoutTimer = window.setTimeout(() => finish(false, 'ChatGPT did not provide a confirmed idle state before the readiness timeout.'), 5 * 60 * 1000);
+    evaluate();
+  });
 }
 async function processItem(item: QueueItem): Promise<'completed' | 'not-sent' | 'uncertain'> {
   const startedAt = Date.now();
@@ -798,8 +866,8 @@ async function startQueue() {
 }
 function handleCommand(message: { type?: string; id?: string; text?: string }) {
   if (message.type === 'QUEUEIT_START') void startQueue();
-  if (message.type === 'QUEUEIT_PAUSE') { pauseRequested = true; state.message = 'Pause requested. Current response will finish.'; void persist(); }
-  if (message.type === 'QUEUEIT_STOP') { stopRequested = true; state.message = 'Stop requested. Current response will finish.'; void persist(); }
+  if (message.type === 'QUEUEIT_PAUSE') { pauseRequested = true; wakeReadinessWaiters(); state.message = 'Pause requested. Current response will finish.'; void persist(); }
+  if (message.type === 'QUEUEIT_STOP') { stopRequested = true; wakeReadinessWaiters(); state.message = 'Stop requested. Current response will finish.'; void persist(); }
   if (message.type === 'QUEUEIT_DELETE' && message.id) deleteItem(message.id);
   if (message.type === 'QUEUEIT_EDIT' && message.id && message.text) editItem(message.id, message.text);
   if (message.type === 'QUEUEIT_RETRY') {
