@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { classifySubmitObservation, hasMatchingNewUserTurn, isValidDeliveryTransition, normalizePrompt } from '../lib/delivery-contract';
+import { canSubmitNextPrompt, classifySubmitObservation, hasMatchingNewUserTurn, isValidDeliveryTransition, normalizePrompt } from '../lib/delivery-contract';
 
 describe('delivery contract: prompt normalization', () => {
   test('normalizes whitespace and non-breaking spaces', () => expect(normalizePrompt('  alpha\u00a0\n beta  ')).toBe('alpha beta'));
@@ -40,4 +40,14 @@ describe('delivery contract: state transitions', () => {
     expect(isValidDeliveryTransition('completed', 'submit-attempted')).toBe(false);
   });
   test('allows an ambiguous send to become uncertain, not auto-retried', () => expect(isValidDeliveryTransition('submit-attempted', 'uncertain')).toBe(true));
+});
+
+
+describe('delivery readiness gate', () => {
+  const ready = { generationActive: false, busy: false, unansweredUserTurn: false, composerEmpty: true, assistantResponsePresent: true };
+  test('allows the next prompt only when all completion signals agree', () => expect(canSubmitNextPrompt(ready)).toBe(true));
+  test('blocks while the provider reports active generation', () => expect(canSubmitNextPrompt({ ...ready, generationActive: true })).toBe(false));
+  test('blocks while a busy/streaming marker is present', () => expect(canSubmitNextPrompt({ ...ready, busy: true })).toBe(false));
+  test('blocks when the latest user turn has no assistant response', () => expect(canSubmitNextPrompt({ ...ready, unansweredUserTurn: true, assistantResponsePresent: false })).toBe(false));
+  test('blocks when the composer is not empty', () => expect(canSubmitNextPrompt({ ...ready, composerEmpty: false })).toBe(false));
 });
