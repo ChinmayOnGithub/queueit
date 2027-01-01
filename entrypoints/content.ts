@@ -1,3 +1,4 @@
+import { classifySubmitObservation, hasMatchingNewUserTurn, normalizePrompt } from '../lib/delivery-contract';
 type ItemStatus = 'pending' | 'approval' | 'sending' | 'completed' | 'blocked';
 type QueueItem = { id: string; text: string; status: ItemStatus; reason?: string };
 type TraceLevel = 'debug' | 'info' | 'warn' | 'error';
@@ -349,7 +350,7 @@ async function processItem(item: QueueItem): Promise<'completed' | 'not-sent' | 
   // update/recycle a turn node in place, so a count-only check can miss a real send.
   const oldUserText = new Map<HTMLElement, string>(userMessages().map(node => [node, (node.innerText || node.textContent || '').replace(/\\u00a0/g, ' ').replace(/\\s+/g, ' ').trim()] as [HTMLElement, string]));
   const oldAssistants = assistantMessages().length;
-  const expectedPrompt = item.text.replace(/\\u00a0/g, ' ').replace(/\\s+/g, ' ').trim();
+  const expectedPrompt = normalizePrompt(item.text);
   if (!expectedPrompt) return 'not-sent';
   trace('debug', 'delivery.composer-write', 'Writing prompt to composer.', { promptLength: item.text.length, composerTag: composer.tagName, contentEditable: composer.isContentEditable });
   setComposer(composer, item.text);
@@ -368,15 +369,20 @@ async function processItem(item: QueueItem): Promise<'completed' | 'not-sent' | 
   let submitted = false;
   for (let i = 0; i < 80; i++) {
     const userList = userMessages();
-    submitted = userList.some(node => {
-      const currentText = (node.innerText || node.textContent || '').replace(/\\u00a0/g, ' ').replace(/\\s+/g, ' ').trim();
-      if (!currentText || !currentText.includes(expectedPrompt)) return false;
-      return !oldUserText.has(node) || oldUserText.get(node) !== currentText;
-    });
+    submitted = hasMatchingNewUserTurn(expectedPrompt,
+      Array.from(oldUserText, ([identity, text]) => ({ identity, text })),
+      userList.map(node => ({ identity: node, text: node.innerText || node.textContent || '' }))
+    );
     if (submitted) break;
     await sleep(250);
   }
-  if (!submitted) { const composerAfter = findComposer(); const remainingText = composerAfter ? readComposer(composerAfter) : '<composer-missing>'; trace('error', 'delivery.ack-timeout', 'Send click was dispatched but no matching new user turn was observed.', { timeoutMs: Date.now() - submitAt, composerAfter: remainingText === '' ? 'empty' : remainingText === '<composer-missing>' ? 'missing' : 'still-has-text', userTurnCountBefore: oldUserText.size, userTurnCountAfter: userMessages().length }); return 'not-sent'; }
+  if (!submitted) {
+    const composerAfter = findComposer();
+    const remainingText = composerAfter ? readComposer(composerAfter) : '<composer-missing>';
+    const observation = classifySubmitObservation({ clickDispatched: true, matchingUserTurn: false, composerEmpty: remainingText === '' });
+    trace(observation === 'ambiguous' ? 'error' : 'warn', 'delivery.ack-timeout', 'Send click was dispatched but no matching new user turn was observed.', { timeoutMs: Date.now() - submitAt, observation, composerAfter: remainingText === '' ? 'empty' : remainingText === '<composer-missing>' ? 'missing' : 'still-has-text', userTurnCountBefore: oldUserText.size, userTurnCountAfter: userMessages().length });
+    return observation === 'ambiguous' ? 'uncertain' : 'not-sent';
+  }
   trace('info', 'delivery.acknowledged', 'Matching user turn observed in conversation.', { acknowledgementMs: Date.now() - submitAt, userTurnCount: userMessages().length });
   item.status = 'sending';
   state.message = 'Prompt sent. Waiting for ChatGPT response…';
