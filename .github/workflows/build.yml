@@ -23,6 +23,9 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run compile
 
+      - name: Run delivery contract regression tests
+        run: bun test tests/delivery-contract.test.ts
+
       - name: Build Chrome
         run: bun run build
 
