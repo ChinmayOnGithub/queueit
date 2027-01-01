@@ -169,23 +169,85 @@ function isGenerating(): boolean {
   // this control: a hidden stale node must not look like active generation.
   return !!stopButton();
 }
-function hasUnansweredUserTurn(): boolean {
-  const turns = Array.from(document.querySelectorAll<HTMLElement>('[data-message-author-role="user"], [data-message-author-role="assistant"]'));
-  const lastUserIndex = turns.map(turn => turn.getAttribute('data-message-author-role')).lastIndexOf('user');
-  if (lastUserIndex < 0) return false;
-  for (let i = lastUserIndex + 1; i < turns.length; i++) {
-    const turn = turns[i];
-    if (turn?.getAttribute('data-message-author-role') === 'user') return true;
-    if (turn?.getAttribute('data-message-author-role') === 'assistant' && normalizePrompt(turn.innerText || turn.textContent || '')) return false;
+type ConversationMessage = { node: HTMLElement; role: 'user' | 'assistant' };
+function collectMessageNodes(selectors: string[]): HTMLElement[] {
+  const nodes: HTMLElement[] = [];
+  const seen = new Set<HTMLElement>();
+  for (const selector of selectors) {
+    for (const node of Array.from(document.querySelectorAll<HTMLElement>(selector))) {
+      if (!node.isConnected || node.closest('#queueit-host') || seen.has(node)) continue;
+      seen.add(node);
+      nodes.push(node);
+    }
   }
-  return true;
+  return nodes;
+}
+function userMessages(): HTMLElement[] {
+  // ChatGPT has multiple account-specific DOM generations. Keep the legacy
+  // author-role marker first, then the current app-shell message markers.
+  return collectMessageNodes([
+    '[data-message-author-role="user"]',
+    '[data-user-message-bubble="true"]',
+    '[data-chatgpt-search-unit-key$=":user"]',
+    '[data-content-search-unit-key$=":user"]',
+    '[data-thread-user-message-navigation-content]'
+  ]);
+}
+function assistantMessages(): HTMLElement[] {
+  return collectMessageNodes([
+    '[data-message-author-role="assistant"]',
+    '[data-chatgpt-search-unit-key$=":assistant"]',
+    '[data-content-search-unit-key$=":assistant"]',
+    '[data-markdown-text-style="assistant-message"]'
+  ]);
+}
+function messageText(node: HTMLElement, role: 'user' | 'assistant'): string {
+  const selectors = role === 'assistant'
+    ? '[data-markdown-text-style="assistant-message"], .markdown.prose, .prose'
+    : '[data-user-message-bubble="true"]';
+  const content = node.matches(selectors) ? node : node.querySelector<HTMLElement>(selectors);
+  return normalizePrompt(content?.innerText || content?.textContent || node.innerText || node.textContent || '');
+}
+function conversationMessages(): ConversationMessage[] {
+  const users = userMessages().map(node => ({ node, role: 'user' as const }));
+  const assistants = assistantMessages().map(node => ({ node, role: 'assistant' as const }));
+  const messages = [...users, ...assistants];
+  messages.sort((a, b) => {
+    if (a.node === b.node) return 0;
+    const position = a.node.compareDocumentPosition(b.node);
+    if (position & Node.DOCUMENT_POSITION_FOLLOWING) return -1;
+    if (position & Node.DOCUMENT_POSITION_PRECEDING) return 1;
+    return 0;
+  });
+  return messages;
+}
+function isGenerating(): boolean {
+  // The composer submit control changes between send and stop modes on some
+  // ChatGPT layouts; other layouts expose a separate Stop button.
+  const composer = findComposer();
+  const form = composer?.closest('form');
+  const submit = form?.querySelector<HTMLButtonElement>('#composer-submit-button, button[data-testid="stop-button"], button[data-testid="send-button"]');
+  if (submit && isActionButtonVisible(submit)) {
+    const mode = [submit.dataset.testid, submit.getAttribute('aria-label'), submit.title].filter(Boolean).join(' ').toLowerCase();
+    if (/stop|cancel generation/.test(mode)) return true;
+  }
+  return !!stopButton();
+}
+function hasUnansweredUserTurn(): boolean {
+  const messages = conversationMessages();
+  const lastUserIndex = messages.map(message => message.role).lastIndexOf('user');
+  if (lastUserIndex < 0) return false;
+  return !messages.slice(lastUserIndex + 1).some(message =>
+    message.role === 'assistant' && !!messageText(message.node, 'assistant')
+  );
 }
 function hasAssistantResponseForLatestUser(): boolean {
-  const turns = Array.from(document.querySelectorAll<HTMLElement>('[data-message-author-role="user"], [data-message-author-role="assistant"]'));
-  const lastUserIndex = turns.map(turn => turn.getAttribute('data-message-author-role')).lastIndexOf('user');
+  const messages = conversationMessages();
+  const lastUserIndex = messages.map(message => message.role).lastIndexOf('user');
   if (lastUserIndex < 0) return true;
-  const response = turns.slice(lastUserIndex + 1).find(turn => turn.getAttribute('data-message-author-role') === 'assistant');
-  return !!response && !!normalizePrompt(response.innerText || response.textContent || '');
+  return messages.slice(lastUserIndex + 1).some(message =>
+    message.role === 'assistant' && !!messageText(message.node, 'assistant')
+  );
 }
 function hasBusyGenerationIndicator(): boolean {
   const selectors = ['[aria-busy="true"]', '[data-is-streaming="true"]', '[data-streaming="true"]', '[data-message-status="streaming"]', '[data-message-status="in_progress"]', '[data-testid*="streaming" i]'];
@@ -200,26 +262,27 @@ function hasBusyGenerationIndicator(): boolean {
   return false;
 }
 function findMatchingNewUserTurn(expected: string, previous: Map<HTMLElement, string>): HTMLElement | null {
-  return userMessages().find(node => {
-    const text = normalizePrompt(node.innerText || node.textContent || '');
-    return text.includes(normalizePrompt(expected)) && (!previous.has(node) || normalizePrompt(previous.get(node) ?? '') !== text);
-  }) ?? null;
+  const normalizedExpected = normalizePrompt(expected);
+  // Choose the newest exact match. Repeated prompts are valid queue entries;
+  // substring matching or taking the first match can bind to an older turn.
+  return userMessages().filter(node => {
+    const text = messageText(node, 'user');
+    return text === normalizedExpected
+      && (!previous.has(node) || normalizePrompt(previous.get(node) ?? '') !== text);
+  }).at(-1) ?? null;
 }
 function assistantResponseForUser(userTurn: HTMLElement, previous: Map<HTMLElement, string>): { text: string; changed: boolean } {
-  const turns = Array.from(document.querySelectorAll<HTMLElement>('[data-message-author-role="user"], [data-message-author-role="assistant"]'));
-  const userIndex = turns.indexOf(userTurn);
+  const turns = conversationMessages();
+  const userIndex = turns.findIndex(message => message.role === 'user' && message.node === userTurn);
   if (userIndex < 0) return { text: '', changed: false };
   const following = turns.slice(userIndex + 1);
-  const nextUserIndex = following.findIndex(node => node.getAttribute('data-message-author-role') === 'user');
+  const nextUserIndex = following.findIndex(message => message.role === 'user');
   const responseTurns = (nextUserIndex < 0 ? following : following.slice(0, nextUserIndex))
-    .filter(node => node.getAttribute('data-message-author-role') === 'assistant');
-  const response = responseTurns.at(-1);
-  const text = normalizePrompt(response?.innerText || response?.textContent || '');
+    .filter(message => message.role === 'assistant');
+  const response = responseTurns.at(-1)?.node;
+  const text = response ? messageText(response, 'assistant') : '';
   const changed = !!response && !!text && (!previous.has(response) || normalizePrompt(previous.get(response) ?? '') !== text);
   return { text, changed };
-}
-function assistantMessages(): HTMLElement[] {
-  return Array.from(document.querySelectorAll<HTMLElement>('[data-message-author-role="assistant"]'));
 }
 function visibleChatGPTErrors(): Array<{ kind: string; text: string }> {
   const selectors = [
@@ -251,9 +314,6 @@ function visibleChatGPTErrors(): Array<{ kind: string; text: string }> {
     if (match) results.push({ kind: match[0], text });
   }
   return results.slice(0, 8);
-}
-function userMessages(): HTMLElement[] {
-  return Array.from(document.querySelectorAll<HTMLElement>('[data-message-author-role="user"]'));
 }
 function escapeHtml(value: string) {
   return value.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] || c));
@@ -702,8 +762,8 @@ async function processItem(item: QueueItem): Promise<'completed' | 'not-sent' | 
   if (readComposer(composer)) { trace('warn', 'delivery.composer', 'Composer contains a user draft; refusing to overwrite it.'); return 'not-sent'; }
   // Snapshot both node identity and text before touching the composer. ChatGPT can
   // update/recycle a turn node in place, so a count-only check can miss a real send.
-  const oldUserText = new Map<HTMLElement, string>(userMessages().map(node => [node, node.innerText || node.textContent || ''] as [HTMLElement, string]));
-  const oldAssistantText = new Map<HTMLElement, string>(assistantMessages().map(node => [node, node.innerText || node.textContent || ''] as [HTMLElement, string]));
+  const oldUserText = new Map<HTMLElement, string>(userMessages().map(node => [node, messageText(node, 'user')] as [HTMLElement, string]));
+  const oldAssistantText = new Map<HTMLElement, string>(assistantMessages().map(node => [node, messageText(node, 'assistant')] as [HTMLElement, string]));
   const expectedPrompt = normalizePrompt(item.text);
   if (!expectedPrompt) return 'not-sent';
   trace('debug', 'delivery.composer-write', 'Writing prompt to composer.', { promptLength: item.text.length, composerTag: composer.tagName, composerRole: composer.getAttribute('role'), contentEditable: composer.isContentEditable, conversation: expectedUrl, userTurnsBefore: oldUserText.size, assistantTurnsBefore: oldAssistantText.size });
@@ -763,6 +823,8 @@ async function processItem(item: QueueItem): Promise<'completed' | 'not-sent' | 
     }
     // Only accept an assistant turn that follows the exact user message acknowledged above.
     // This prevents an older assistant response from completing the wrong queued item.
+    const refreshedUserTurn = findMatchingNewUserTurn(expectedPrompt, oldUserText);
+    if (refreshedUserTurn) submittedUserTurn = refreshedUserTurn;
     const response = submittedUserTurn ? assistantResponseForUser(submittedUserTurn, oldAssistantText) : { text: '', changed: false };
     const text = response.text;
     if (response.changed && text && !responseSeen) {
@@ -777,7 +839,7 @@ async function processItem(item: QueueItem): Promise<'completed' | 'not-sent' | 
     } else { lastText = ''; stableAt = 0; }
     await sleep(350);
   }
-  trace('error', 'response.timeout', 'Assistant response did not reach a confirmed completed state.', { timeoutMs: Date.now() - startedAt, responseSeen, generating: isGenerating(), assistantTurnCount: assistantMessages().length, visiblePageErrors: JSON.stringify(visibleChatGPTErrors()), url: location.href });
+  trace('error', 'response.timeout', 'Assistant response did not reach a confirmed completed state.', { timeoutMs: Date.now() - startedAt, responseSeen, generating: isGenerating(), busy: hasBusyGenerationIndicator(), userTurnConnected: !!submittedUserTurn?.isConnected, userTurnCount: userMessages().length, assistantTurnCount: assistantMessages().length, currentUserText: submittedUserTurn ? messageText(submittedUserTurn, 'user').slice(0, 180) : null, visiblePageErrors: JSON.stringify(visibleChatGPTErrors()), url: location.href });
   return 'uncertain';
 }
 async function startQueue() {
