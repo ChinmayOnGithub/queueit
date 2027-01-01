@@ -524,7 +524,7 @@ async function processItem(item: QueueItem): Promise<'completed' | 'not-sent' | 
   const oldAssistantText = new Map<HTMLElement, string>(assistantMessages().map(node => [node, node.innerText || node.textContent || ''] as [HTMLElement, string]));
   const expectedPrompt = normalizePrompt(item.text);
   if (!expectedPrompt) return 'not-sent';
-  trace('debug', 'delivery.composer-write', 'Writing prompt to composer.', { promptLength: item.text.length, composerTag: composer.tagName, composerRole: composer.getAttribute('role'), contentEditable: composer.isContentEditable, conversation: expectedUrl, userTurnsBefore: oldUserText.size, assistantTurnsBefore: oldAssistants });
+  trace('debug', 'delivery.composer-write', 'Writing prompt to composer.', { promptLength: item.text.length, composerTag: composer.tagName, composerRole: composer.getAttribute('role'), contentEditable: composer.isContentEditable, conversation: expectedUrl, userTurnsBefore: oldUserText.size, assistantTurnsBefore: oldAssistantText.size });
   setComposer(composer, item.text);
   await sleep(300);
   const composerText = readComposer(composer);
