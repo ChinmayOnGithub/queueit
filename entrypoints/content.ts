@@ -253,7 +253,7 @@ function renderCards() {
       <div class="expanded">${escapeHtml(item.text)}${item.reason ? `\n\n${escapeHtml(item.reason)}` : ''}</div>
       ${item.status === 'sending' ? '' : `<div class="card-actions">${item.status === 'approval' ? '<button data-action="approve">Approve & send</button>' : ''}${item.status === 'blocked' ? '<button data-action="retry">I checked — retry</button>' : ''}<button data-action="edit">Edit</button><button class="delete" data-action="delete">Delete</button></div><div class="edit-box"><textarea aria-label="Edit queued prompt">${escapeHtml(item.text)}</textarea><div class="edit-actions"><button data-action="cancel">Cancel</button><button class="save" data-action="save">Save</button></div></div>`}
     </section>`;
-  }).join('') + `<section class="queue-card" data-diagnostics="true"><div class="card-head"><span class="number">i</span><span class="summary">${latestTrace ? `${escapeHtml(latestTrace.stage)} · ${escapeHtml(latestTrace.message)}` : 'Delivery diagnostics ready'}</span><span class="state">${traceEntries.filter(entry => entry.level === 'error' && /^(delivery\\.|queue\\.)/.test(entry.stage)).length} delivery errors</span></div><div class="expanded">${traceEntries.slice(-12).reverse().map(entry => `${new Date(entry.at).toLocaleTimeString()} [${entry.level.toUpperCase()}] ${entry.stage}: ${entry.message}${entry.elapsedMs === undefined ? '' : ` (${entry.elapsedMs}ms)`}`).join('\\n')}</div></section>`;
+  }).join('');
   cards.querySelectorAll<HTMLElement>('.queue-card').forEach(card => {
     if (card.dataset.diagnostics === 'true') {
       card.querySelector('.card-head')?.addEventListener('click', () => {
@@ -774,6 +774,10 @@ export default defineContentScript({
       trace('warn', 'host-page.window-error', message, { filename: event.filename, line: event.lineno, column: event.colno });
     });
     window.addEventListener('unhandledrejection', event => trace('warn', 'host-page.unhandled-rejection', 'Unhandled promise rejection observed on the host page.', { reason: event.reason instanceof Error ? `${event.reason.name}: ${event.reason.message}` : String(event.reason) }));
+    window.addEventListener('message', event => {
+      if (event.source !== window || event.data?.source !== 'queueit-page-console' || event.data?.type !== 'error') return;
+      trace('error', 'host-page.console-error', 'ChatGPT page console.error captured.', { args: Array.isArray(event.data.args) ? event.data.args.map((value: unknown) => String(value)).join(' ').slice(0, 1500) : 'Console error' });
+    });
     browser.runtime.onMessage.addListener((message: { type?: string; id?: string; text?: string }) => {
       if (message?.type === 'QUEUEIT_GET_THEME') return Promise.resolve({ theme: detectChatGPTTheme() });
       if (message?.type === 'QUEUEIT_GET_DIAGNOSTICS') return Promise.resolve({ trace: traceEntries.slice(-250), state: { status: state.status, message: state.message, itemCount: state.items.length, currentIndex: state.currentIndex } });
