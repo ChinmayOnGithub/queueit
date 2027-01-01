@@ -786,7 +786,13 @@ async function processItem(item: QueueItem): Promise<'completed' | 'not-sent' | 
   let updated = sendButton();
   if (composerText !== item.text.trim()) { trace('error', 'delivery.composer-verify', 'Composer text did not match the queued prompt.', { expectedLength: item.text.trim().length, actualLength: composerText.length }); return 'not-sent'; }
   if (!updated) { trace('error', 'delivery.send-control', 'Send button disappeared after composer update.'); setComposer(composer, ''); return 'not-sent'; }
-  syncNativeSendLock(false);
+  // The saved disabled state may describe the empty composer from before the
+  // queued text was written. Release this owned button from its QueueIt lock;
+  // after the click, the lock captures ChatGPT's new (usually empty-composer) state.
+  nativeSendDisabledState.delete(updated);
+  updated.disabled = false;
+  updated.removeAttribute('aria-disabled');
+  updated.removeAttribute('data-queueit-locked');
   updated = sendButton();
   if (!updated || updated.disabled) { syncNativeSendLock(queueOwnsComposer()); trace('error', 'delivery.send-control', 'Send button remained disabled after QueueIt released its temporary lock.'); setComposer(composer, ''); return 'not-sent'; }
   trace('info', 'delivery.composer-verified', 'Composer text and send control verified.', { elapsedMs: Date.now() - startedAt });
