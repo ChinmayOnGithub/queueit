@@ -457,7 +457,12 @@ function showConversationChangedPrompt(previousUrl: string, nextUrl: string) {
       pauseRequested = false;
       trace('info', 'queue.conversation-rebound', 'User chose to continue remaining prompts in the new conversation.', { conversation: nextUrl, pendingItems: pendingQueueItems().length });
       void persist();
-      if (autoSend) void startQueue();
+      if (autoSend) {
+        void (async () => {
+          while (loop) await sleep(100);
+          await startQueue();
+        })();
+      }
     } else if (choice === 'discard') {
       state.items = [];
       state.currentIndex = 0;
