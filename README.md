@@ -15,6 +15,36 @@ A lightweight, local-first browser extension that queues prompts for ChatGPT and
 - Store queue state in browser local storage.
 - Fail closed when delivery or completion cannot be confirmed.
 
+## Prompt lifecycle
+
+QueueIt uses a strict first-in, first-out (FIFO) lifecycle. A later prompt must never pass an earlier unfinished prompt, including one that is blocked and needs a delivery check.
+
+Each prompt follows these stages:
+
+1. **Queued** — the prompt is stored with a stable item ID and its position in the tab's queue. Editing or deleting a queued prompt does not change the order of the other prompts.
+2. **Waiting for ChatGPT** — the worker selects only the first unfinished item. It waits for ChatGPT to become idle. A prompt is not written into the composer while a previous response is still running.
+3. **Composer verified** — QueueIt resolves the live composer, writes the prompt, verifies the exact text, and checks that the Send control is enabled.
+4. **Sending / awaiting acknowledgement** — QueueIt clicks Send and looks for a new or changed user turn whose text matches this prompt. A click alone is not proof of delivery.
+5. **Waiting for response** — after the matching user turn appears, the item is marked as sending. Its card stays visible and shows **Waiting for response**. QueueIt tracks the assistant response that follows that exact user turn; it does not use an older response to complete the item.
+6. **Completed and removed** — QueueIt removes the item only after its matching assistant response appears, generation stops, busy indicators clear, and the response remains stable for the confirmation window. The next item then becomes the first item.
+7. **Blocked / uncertain** — if QueueIt cannot prove whether the prompt was accepted or completed, it keeps the item and stops the queue. It does not silently delete it or automatically send it again. Check the conversation before choosing **I checked — retry** to avoid duplicate prompts.
+
+### Retry and ordering
+
+Retry changes the selected blocked item back to queued; it does not jump that item ahead of earlier prompts. QueueIt always resumes at the first unfinished position. If an earlier item is still pending, it runs first. If an earlier item is blocked, the queue stays blocked until that earlier item is resolved. This preserves FIFO order and prevents a retry click from unexpectedly skipping an item.
+
+### State transition summary
+
+`queued → waiting for idle → composer verified → send attempted → user turn acknowledged → waiting for response → completed → removed`
+
+Any stage that cannot be verified moves the item to **blocked / uncertain** for a manual check. A page reload during an in-flight send is treated as uncertain because resending without checking could create a duplicate.
+
+### What the queue card means
+
+- **Queued**: not sent yet.
+- **Waiting for response**: ChatGPT accepted the matching user turn; QueueIt is still waiting for that turn's answer to finish. The card is intentionally not removed yet.
+- **Check delivery**: QueueIt could not safely prove delivery or completion. Review the chat before retrying.
+
 ## Development
 
 ```sh
