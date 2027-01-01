@@ -164,11 +164,6 @@ function sendButton(): HTMLButtonElement | null {
     { scopeCount: roots.length, candidates: candidates.length, candidateDetails: candidates.slice(0, 12).map(candidate => JSON.stringify({ scope: candidate.scope, tag: candidate.element.tagName, role: candidate.element.getAttribute('role'), label: candidate.label.slice(0, 120), testId: candidate.element.getAttribute('data-testid'), disabled: candidate.element.getAttribute('aria-disabled') === 'true' || ('disabled' in candidate.element && Boolean((candidate.element as HTMLButtonElement).disabled)), score: candidate.score })).join(' | '), composerTag: composer.tagName, composerRole: composer.getAttribute('role'), formFound: !!form });
   return chosen ? chosen.element as HTMLButtonElement : null;
 }
-function isGenerating(): boolean {
-  // Only a live, visible, enabled provider Stop control counts. QueueIt never hides
-  // this control: a hidden stale node must not look like active generation.
-  return !!stopButton();
-}
 type ConversationMessage = { node: HTMLElement; role: 'user' | 'assistant' };
 function collectMessageNodes(selectors: string[]): HTMLElement[] {
   const nodes: HTMLElement[] = [];
