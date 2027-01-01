@@ -24,8 +24,8 @@ Each prompt follows these stages:
 1. **Queued** — the prompt is stored with a stable item ID and its position in the tab's queue. Editing or deleting a queued prompt does not change the order of the other prompts.
 2. **Waiting for ChatGPT** — the worker selects only the first unfinished item. It waits for ChatGPT to become idle. A prompt is not written into the composer while a previous response is still running.
 3. **Composer verified** — QueueIt resolves the live composer, writes the prompt, verifies the exact text, and checks that the Send control is enabled.
-4. **Sending / awaiting acknowledgement** — QueueIt clicks Send and looks for a new or changed user turn whose text matches this prompt. A click alone is not proof of delivery.
-5. **Waiting for response** — after the matching user turn appears, the item is marked as sending. Its card stays visible and shows **Waiting for response**. QueueIt tracks the assistant response that follows that exact user turn; it does not use an older response to complete the item.
+4. **Sending / awaiting acknowledgement** — QueueIt clicks Send and looks for a new or changed user turn whose text matches this prompt. A click alone is not proof of delivery. The moment that matching user turn appears, the prompt leaves the pending queue and moves into a separate **Processing** state.
+5. **Waiting for response** — the acknowledged prompt is no longer a pending queue card. QueueIt tracks it separately as the one **Processing** prompt and waits for the assistant response that follows that exact user turn. The next pending prompt becomes the first queue card, but is not sent yet.
 6. **Completed and removed** — QueueIt removes the item only after its matching assistant response appears, generation stops, busy indicators clear, and the response remains stable for the confirmation window. The next item then becomes the first item.
 7. **Blocked / uncertain** — if QueueIt cannot prove whether the prompt was accepted or completed, it keeps the item and stops the queue. It does not silently delete it or automatically send it again. Check the conversation before choosing **I checked — retry** to avoid duplicate prompts.
 
@@ -42,7 +42,7 @@ Any stage that cannot be verified moves the item to **blocked / uncertain** for 
 ### What the queue card means
 
 - **Queued**: not sent yet.
-- **Waiting for response**: ChatGPT accepted the matching user turn; QueueIt is still waiting for that turn's answer to finish. The card is intentionally not removed yet.
+- **Processing**: ChatGPT accepted the matching user turn. The prompt has left the pending queue, but QueueIt is waiting for that turn's answer to finish before sending the next item.
 - **Check delivery**: QueueIt could not safely prove delivery or completion. Review the chat before retrying.
 
 ## Development
@@ -68,6 +68,6 @@ For Firefox, use `bun run build:firefox` and `bun run zip:firefox`.
 
 Keep each ChatGPT tab open while its queue runs. Queue state is isolated by browser tab and removed when that tab closes.
 
-The first release supports text prompts on ChatGPT only. Attachments and other AI platforms are not implemented yet. ChatGPT's web UI can change; if QueueIt cannot confirm a safe send or completed response, it pauses instead of guessing.
+The composer Queue action appears only when ChatGPT is actively generating and the composer contains a draft. QueueIt leaves ChatGPT's native Stop control intact; it must not hide a provider control and then mistake its own hidden DOM node for active generation. The action is refreshed on composer input and provider DOM state changes.\n\nThe first release supports text prompts on ChatGPT only. Attachments and other AI platforms are not implemented yet. ChatGPT's web UI can change; if QueueIt cannot confirm a safe send or completed response, it pauses instead of guessing.
 
 See [the reference comparison](docs/REFERENCE-COMPARISON.md) for known gaps and follow-up test requirements.
