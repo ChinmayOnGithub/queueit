@@ -528,7 +528,7 @@ async function processItem(item: QueueItem): Promise<'completed' | 'not-sent' | 
   // Snapshot both node identity and text before touching the composer. ChatGPT can
   // update/recycle a turn node in place, so a count-only check can miss a real send.
   const oldUserText = new Map<HTMLElement, string>(userMessages().map(node => [node, node.innerText || node.textContent || ''] as [HTMLElement, string]));
-  const oldAssistants = assistantMessages().length;
+  const oldAssistantText = new Map<HTMLElement, string>(assistantMessages().map(node => [node, node.innerText || node.textContent || ''] as [HTMLElement, string]));
   const expectedPrompt = normalizePrompt(item.text);
   if (!expectedPrompt) return 'not-sent';
   trace('debug', 'delivery.composer-write', 'Writing prompt to composer.', { promptLength: item.text.length, composerTag: composer.tagName, composerRole: composer.getAttribute('role'), contentEditable: composer.isContentEditable, conversation: expectedUrl, userTurnsBefore: oldUserText.size, assistantTurnsBefore: oldAssistants });
@@ -567,7 +567,7 @@ async function processItem(item: QueueItem): Promise<'completed' | 'not-sent' | 
   item.status = 'sending';
   state.message = 'Prompt sent. Waiting for ChatGPT response…';
   await persist();
-  trace('info', 'response.wait-start', 'Waiting for assistant response.', { baselineAssistantTurns: oldAssistants });
+  trace('info', 'response.wait-start', 'Waiting for assistant response.', { baselineAssistantTurns: oldAssistantText.size });
   let responseSeen = false;
   let lastText = '';
   let stableAt = 0;
@@ -582,7 +582,17 @@ async function processItem(item: QueueItem): Promise<'completed' | 'not-sent' | 
     const messages = assistantMessages();
     const last = messages.at(-1);
     const text = last?.innerText?.trim() ?? '';
-    if (messages.length > oldAssistants && text && !responseSeen) { responseSeen = true; trace('info', 'response.first-token', 'Assistant response appeared.', { assistantTurnCount: messages.length, firstTextLength: text.length }); }
+    // ChatGPT may recycle an existing assistant message node instead of adding
+    // another one. Detect a new OR changed assistant turn by identity and text,
+    // just as delivery acknowledgement does for user turns.
+    const changedAssistant = messages.some(node => {
+      const currentText = normalizePrompt(node.innerText || node.textContent || '');
+      return !!currentText && (!oldAssistantText.has(node) || normalizePrompt(oldAssistantText.get(node) ?? '') !== currentText);
+    });
+    if (changedAssistant && text && !responseSeen) {
+      responseSeen = true;
+      trace('info', 'response.first-token', 'Assistant response appeared.', { assistantTurnCount: messages.length, firstTextLength: text.length, assistantNodeReused: messages.some(node => oldAssistantText.has(node) && normalizePrompt(oldAssistantText.get(node) ?? '') !== normalizePrompt(node.innerText || node.textContent || '')) });
+    }
     const pageErrors = visibleChatGPTErrors();
     if (pageErrors.length) { trace('error', 'response.chatgpt-error', 'A visible ChatGPT error or limit message appeared during response generation.', { errors: JSON.stringify(pageErrors), responseSeen, assistantTurnCount: messages.length }); return 'uncertain'; }
     if (responseSeen && text && !isGenerating()) {
