@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { acknowledgeQueueItem, canSubmitNextPrompt, classifySubmitObservation, firstUnfinishedIndex, hasMatchingNewUserTurn, isValidDeliveryTransition, normalizePrompt, shouldShowQueueAction } from '../lib/delivery-contract';
+import { acknowledgeQueueItem, canSubmitNextPrompt, classifySubmitObservation, firstUnfinishedIndex, hasMatchingNewUserTurn, isExactPromptMatch, isValidDeliveryTransition, normalizePrompt, shouldShowQueueAction } from '../lib/delivery-contract';
 
 describe('delivery contract: prompt normalization', () => {
   test('normalizes whitespace and non-breaking spaces', () => expect(normalizePrompt('  alpha\u00a0\n beta  ')).toBe('alpha beta'));
@@ -79,4 +79,15 @@ describe('acknowledged prompt leaves the pending queue', () => {
     const items = [{ id: 'a' }, { id: 'b' }];
     expect(acknowledgeQueueItem(items, 'missing')).toEqual({ acknowledged: null, pending: items });
   });
+});
+
+
+describe('delivery contract: exact user-turn matching', () => {
+  test('matches the complete prompt after whitespace normalization', () => expect(isExactPromptMatch('two words', ' two\\nwords ')).toBe(true));
+  test('does not match an older turn that merely contains the prompt', () => expect(isExactPromptMatch('nothing', 'nothing was sent earlier')).toBe(false));
+  test('supports repeated identical prompts as separate queue entries', () => {
+    expect(isExactPromptMatch('nothing', 'nothing')).toBe(true);
+    expect(isExactPromptMatch('nothing', 'nothing')).toBe(true);
+  });
+  test('rejects empty prompt text', () => expect(isExactPromptMatch(' ', ' ')).toBe(false));
 });
