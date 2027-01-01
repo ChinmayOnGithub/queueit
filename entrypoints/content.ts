@@ -452,6 +452,7 @@ export default defineContentScript({
       }
     });
     browser.runtime.onMessage.addListener((message: { type?: string; id?: string; text?: string }) => {
+      if (message?.type === 'QUEUEIT_GET_THEME') return Promise.resolve({ theme: detectChatGPTTheme() });
       if (message?.type?.startsWith('QUEUEIT_')) { handleCommand(message); return Promise.resolve({ ok: true }); }
       return undefined;
     });
