@@ -14,6 +14,8 @@ let cards: HTMLElement | null = null;
 let composerActions: HTMLElement | null = null;
 let observer: MutationObserver | null = null;
 let refreshTimer = 0;
+let hiddenStopButton: HTMLButtonElement | null = null;
+let previousStopDisplay = '';
 
 async function persist() {
   state.updatedAt = Date.now();
@@ -181,6 +183,11 @@ function renderCards() {
   });
   if (!visible.length) cards.innerHTML = '';
 }
+function restoreNativeStop() {
+  if (hiddenStopButton?.isConnected) hiddenStopButton.style.display = previousStopDisplay;
+  hiddenStopButton = null;
+  previousStopDisplay = '';
+}
 function ensureComposerActions() {
   const form = composerForm();
   const composer = findComposer();
@@ -194,6 +201,7 @@ function ensureComposerActions() {
   if (!generating || !typed) {
     composerActions?.remove();
     composerActions = null;
+    restoreNativeStop();
     return;
   }
   if (!composerActions?.isConnected) {
@@ -220,8 +228,20 @@ function ensureComposerActions() {
       void persist();
     });
     const nativeStop = stopButton();
+    if (nativeStop) {
+      hiddenStopButton = nativeStop;
+      previousStopDisplay = nativeStop.style.display;
+      nativeStop.style.display = 'none';
+    }
     const anchor = nativeStop?.parentElement ?? sendButton()?.parentElement ?? form;
     anchor.insertBefore(composerActions, nativeStop ?? null);
+  }
+  const nativeStop = stopButton();
+  if (nativeStop && nativeStop !== hiddenStopButton) {
+    restoreNativeStop();
+    hiddenStopButton = nativeStop;
+    previousStopDisplay = nativeStop.style.display;
+    nativeStop.style.display = 'none';
   }
   const text = readComposer(composer).trim();
   const main = composerActions.querySelector<HTMLButtonElement>('.action-main');
@@ -404,6 +424,7 @@ export default defineContentScript({
     window.addEventListener('pagehide', () => {
       observer?.disconnect();
       window.clearInterval(refreshTimer);
+      restoreNativeStop();
     }, { once: true });
   },
 });
