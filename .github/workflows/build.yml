@@ -1,0 +1,23 @@
+name: Build extension
+on:
+  push:
+    branches: [main, feat/minimal-working-queue]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - run: bun install --frozen-lockfile
+      - run: bun run compile
+      - run: bun run build
+      - run: bun run zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: queueit-chrome-extension
+          path: .output/*.zip
+          if-no-files-found: error
+          retention-days: 14
