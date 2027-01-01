@@ -301,7 +301,7 @@ function editItem(id: string, text: string) {
   const item = state.items.find(entry => entry.id === id);
   if (!item || item.status === 'sending' || !text.trim()) return;
   item.text = text.trim();
-  if (item.status === 'blocked') { item.status = 'pending'; if (state.status === 'blocked') state.status = 'paused'; }
+  if (item.status === 'blocked') { item.status = autoSend ? 'pending' : 'approval'; item.reason = undefined; if (state.status === 'blocked') state.status = 'paused'; }
   void persist();
 }
 function currentConversationUrl() { return `${location.origin}${location.pathname}`; }
@@ -474,6 +474,9 @@ export default defineContentScript({
       const saved = data[stateKey] as QueueState | undefined;
       if (saved) {
         state = saved;
+        for (const item of state.items) {
+          if (item.status === 'blocked' && !item.reason) item.reason = 'QueueIt could not confirm delivery. Check the conversation before retrying.';
+        }
         if (state.status === 'running') {
           state.status = 'blocked';
           const item = state.items[state.currentIndex];
@@ -491,7 +494,7 @@ export default defineContentScript({
     })().catch(error => console.error('[QueueIt] Could not restore queue state', error));
     browser.storage.onChanged.addListener((changes: Record<string, { newValue?: unknown }>, areaName: string) => {
       if (areaName === 'local' && changes[SETTINGS_KEY]) {
-        const settings = changes[SETTINGS_KEY].newValue as { theme?: 'auto' | 'light' | 'dark' } | undefined;
+        const settings = changes[SETTINGS_KEY].newValue as { theme?: 'auto' | 'light' | 'dark'; autoSend?: boolean } | undefined;
         themeMode = settings?.theme ?? 'auto';
         autoSend = settings?.autoSend !== false;
         syncTheme();
