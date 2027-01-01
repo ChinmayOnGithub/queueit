@@ -33,6 +33,8 @@ let stopRequested = false;
 let loop: Promise<void> | null = null;
 const readinessWaiters = new Set<() => void>();
 function wakeReadinessWaiters() { for (const wake of readinessWaiters) wake(); }
+const readinessWaiters = new Set<() => void>();
+function wakeReadinessWaiters() { for (const wake of readinessWaiters) wake(); }
 let host: HTMLElement | null = null;
 let shadow: ShadowRoot | null = null;
 let cards: HTMLElement | null = null;
@@ -152,11 +154,7 @@ function sendButton(): HTMLButtonElement | null {
   return chosen ? chosen.element as HTMLButtonElement : null;
 }
 function isGenerating(): boolean {
-  // ChatGPT can move the Stop control outside the composer form during a turn.
-  // Check the full page as well as the form so an active response is never mistaken for idle.
-  return !!stopButton();
-}
-function hasUnansweredUserTurn(): boolean {
+  // ChatGPT can move the Stop control outside the composer form during afunction hasUnansweredUserTurn(): boolean {
   const turns = Array.from(document.querySelectorAll<HTMLElement>('[data-message-author-role="user"], [data-message-author-role="assistant"]'));
   const lastUserIndex = turns.map(turn => turn.getAttribute('data-message-author-role')).lastIndexOf('user');
   if (lastUserIndex < 0) return false;
@@ -182,6 +180,10 @@ function hasBusyGenerationIndicator(): boolean {
       const rect = node.getBoundingClientRect();
       const style = getComputedStyle(node);
       if (rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden') return true;
+    }
+  }
+  return false;
+}dth > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden') return true;
     }
   }
   return false;
@@ -602,9 +604,9 @@ async function waitForReady(expectedUrl: string): Promise<boolean> {
     let settled = false;
     let quietSince = Date.now();
     let lastSignature = '';
+    let lastWaitingSignature = '';
     let quietTimer = 0;
     let timeoutTimer = 0;
-    let lastWaitingSignature = '';
     let observer: MutationObserver;
     const wake = () => evaluate();
     const finish = (ready: boolean, reason: string) => {
