@@ -57,3 +57,16 @@ export function firstUnfinishedIndex(statuses: readonly string[]): number {
   const index = statuses.findIndex(status => status !== 'completed');
   return index < 0 ? statuses.length : index;
 }
+
+
+/** Queue actions belong beside the composer only while a response is active and a draft exists. */
+export function shouldShowQueueAction(generating: boolean, hasDraft: boolean): boolean {
+  return generating && hasDraft;
+}
+
+/** Remove exactly the acknowledged item; leave every other pending item in FIFO order. */
+export function acknowledgeQueueItem<T extends { id: string }>(items: readonly T[], id: string): { pending: T[]; acknowledged: T | null } {
+  const index = items.findIndex(item => item.id === id);
+  if (index < 0) return { pending: [...items], acknowledged: null };
+  return { pending: items.filter(item => item.id !== id), acknowledged: items[index] ?? null };
+}
