@@ -83,3 +83,17 @@ QueueIt should keep three concepts separate:
 3. **Provider state** — a ChatGPT-specific adapter that observes composer input, Stop/Send controls, busy state, user-turn acknowledgement and assistant response completion. Queue policy must not depend on stale DOM nodes or QueueIt's own injected controls.
 
 A prompt is never removed before a matching user turn is observed. An in-flight prompt is restored as blocked at the head if a reload or uncertain completion interrupts the worker. This protects both FIFO order and against silent duplicate sends.
+
+
+## Current ChatGPT app-shell compatibility research (2027-01-01)
+
+A further source review found a likely reason for accepted prompts remaining in **Check delivery**: QueueIt's delivery adapter only read the legacy `[data-message-author-role="user|assistant"]` markers. Public reports from October 2026 document account-specific ChatGPT layouts where those markers and the old `data-testid` spelling are absent. Newer observed markers include:
+
+- User: `[data-user-message-bubble="true"]`, `[data-chatgpt-search-unit-key$=":user"]`, and `[data-content-search-unit-key$=":user"]`.
+- Assistant: `[data-chatgpt-search-unit-key$=":assistant"]`, `[data-content-search-unit-key$=":assistant"]`, and `[data-markdown-text-style="assistant-message"]`.
+- Some layouts use `data-test-id` rather than `data-testid`.
+- In one reported layout, `[data-conversation-role="assistant"]` labels an `h4` while the answer body is a sibling inside the assistant search unit.
+
+QueueIt now reads these public rendered-DOM markers as fallbacks, extracts answer text from the assistant markdown body, and sorts user/assistant message nodes by document order. It re-resolves the exact submitted user turn on each response poll so a React node replacement does not leave the worker holding a detached element. Matching now requires the full normalized prompt instead of a substring, and selects the newest new exact match to support repeated identical prompts.
+
+This is read-only DOM compatibility work. It does not call private ChatGPT endpoints, inspect account tokens, or bypass access controls. The selectors are undocumented and can change; the adapter logs node counts and the matched user-turn state when response completion times out. Current-layout live verification is still required.
