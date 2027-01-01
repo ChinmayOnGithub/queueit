@@ -38,7 +38,13 @@ let composerActions: HTMLElement | null = null;
 let observer: MutationObserver | null = null;
 let refreshTimer = 0;
 let hiddenStopButton: HTMLButtonElement | null = null;
+
 let previousStopDisplay = '';
+let routePromptOpen = false;
+let routePromptElement: HTMLElement | null = null;
+let observedConversationUrl = location.href;
+let routeDecisionForUrl = '';
+
 
 async function persist() {
   state.updatedAt = Date.now();
@@ -403,6 +409,92 @@ function editItem(id: string, text: string) {
   void persist();
 }
 function currentConversationUrl() { return `${location.origin}${location.pathname}`; }
+function pendingQueueItems(): QueueItem[] {
+  return state.items.filter(item => item.status !== 'completed');
+}
+function closeRoutePrompt() {
+  routePromptElement?.remove();
+  routePromptElement = null;
+  routePromptOpen = false;
+}
+function showConversationChangedPrompt(previousUrl: string, nextUrl: string) {
+  if (routePromptOpen || routeDecisionForUrl === nextUrl) return;
+  routePromptOpen = true;
+  pauseRequested = true;
+  trace('warn', 'queue.conversation-changed', 'ChatGPT navigated to a different conversation while this tab had queued prompts.', {
+    previousConversation: previousUrl, newConversation: nextUrl,
+    pendingItems: pendingQueueItems().length, running, currentIndex: state.currentIndex
+  });
+  state.status = 'paused';
+  state.message = 'Chat changed. Choose whether to move this queue to the new conversation.';
+  void persist();
+  const panel = document.createElement('section');
+  panel.setAttribute('role', 'dialog');
+  panel.setAttribute('aria-modal', 'true');
+  panel.setAttribute('aria-labelledby', 'queueit-route-title');
+  panel.style.cssText = 'position:fixed;inset:0;z-index:2147483647;display:grid;place-items:center;padding:20px;background:#0008;pointer-events:auto;font:14px/1.5 ui-sans-serif,system-ui,sans-serif;color:#171717;';
+  panel.innerHTML = `<div style="width:min(440px,100%);background:#fff;border-radius:16px;padding:20px;box-shadow:0 16px 48px #0004">
+    <div style="font-size:11px;font-weight:700;letter-spacing:.08em;color:#6b5a9b;text-transform:uppercase">QueueIt · Chat changed</div>
+    <h2 id="queueit-route-title" style="font-size:19px;line-height:1.3;margin:8px 0">You opened a new chat</h2>
+    <p style="margin:0 0 12px;color:#444">Your existing queue belongs to the previous conversation. Do you want to continue the remaining prompts in this new chat?</p>
+    <p style="margin:0 0 18px;color:#666;font-size:12px">${pendingQueueItems().length} prompt(s) remain. QueueIt will not move any prompt that may already have been sent.</p>
+    <div style="display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px">
+      <button data-choice="discard" style="border:1px solid #ddd;border-radius:9px;background:#fff;padding:9px 12px;color:#8b2525;cursor:pointer">Discard queue</button>
+      <button data-choice="stay" style="border:1px solid #ddd;border-radius:9px;background:#f7f7f7;padding:9px 12px;color:#222;cursor:pointer">Keep paused</button>
+      <button data-choice="continue" style="border:0;border-radius:9px;background:#171717;padding:9px 13px;color:#fff;font-weight:600;cursor:pointer">Continue in new chat</button>
+    </div>
+  </div>`;
+  routePromptElement = panel;
+  (shadow ?? document.documentElement).append(panel);
+  panel.querySelectorAll<HTMLButtonElement>('button[data-choice]').forEach(button => button.addEventListener('click', () => {
+    const choice = button.dataset.choice;
+    routeDecisionForUrl = nextUrl;
+    closeRoutePrompt();
+    if (choice === 'continue') {
+      state.conversationUrl = nextUrl;
+      state.status = 'paused';
+      state.message = 'Queue moved to this conversation. Resume when ready.';
+      pauseRequested = false;
+      trace('info', 'queue.conversation-rebound', 'User chose to continue remaining prompts in the new conversation.', { conversation: nextUrl, pendingItems: pendingQueueItems().length });
+      void persist();
+      if (autoSend) void startQueue();
+    } else if (choice === 'discard') {
+      state.items = [];
+      state.currentIndex = 0;
+      state.status = 'idle';
+      state.conversationUrl = nextUrl;
+      state.message = 'Queue discarded after conversation change.';
+      pauseRequested = false;
+      trace('warn', 'queue.discarded', 'User discarded the queue after opening a different conversation.');
+      void persist();
+    } else {
+      state.status = 'paused';
+      state.message = 'Queue remains paused and bound to its previous conversation.';
+      trace('info', 'queue.kept-paused', 'User chose not to move the queue to the new conversation.', { originalConversation: state.conversationUrl, currentConversation: nextUrl });
+      void persist();
+    }
+  }));
+  panel.querySelector<HTMLButtonElement>('[data-choice="continue"]')?.focus();
+}
+function handleConversationRouteChange() {
+  const nextUrl = currentConversationUrl();
+  if (nextUrl === observedConversationUrl) return;
+  const previousUrl = observedConversationUrl;
+  observedConversationUrl = nextUrl;
+  trace('debug', 'lifecycle.route-change', 'ChatGPT URL changed in this tab.', { previousUrl, nextUrl });
+  const pending = pendingQueueItems();
+  if (pending.length && state.conversationUrl && state.conversationUrl !== nextUrl) {
+    if (running) pauseRequested = true;
+    showConversationChangedPrompt(state.conversationUrl || previousUrl, nextUrl);
+    return;
+  }
+  if (!pending.length) {
+    state.conversationUrl = nextUrl;
+    routeDecisionForUrl = '';
+    void persist();
+  }
+}
+
 async function waitForReady(expectedUrl: string): Promise<boolean> {
   for (let i = 0; i < 900; i++) {
     if (!running || pauseRequested || stopRequested || currentConversationUrl() !== expectedUrl) return false;
@@ -634,6 +726,13 @@ export default defineContentScript({
         }
       }
       initialized = true;
+      observedConversationUrl = currentConversationUrl();
+      if (state.conversationUrl && state.conversationUrl !== observedConversationUrl && pendingQueueItems().length) {
+        trace('warn', 'lifecycle.restored-other-conversation', 'A saved queue belongs to a different conversation than the one currently open.', { savedConversation: state.conversationUrl, currentConversation: observedConversationUrl, pendingItems: pendingQueueItems().length });
+        showConversationChangedPrompt(state.conversationUrl, observedConversationUrl);
+      } else if (!state.conversationUrl) {
+        state.conversationUrl = observedConversationUrl;
+      }
       renderCards();
       ensureComposerActions();
     })().catch(error => { const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error); trace('error', 'lifecycle.restore-failed', 'Could not restore QueueIt state.', { detail }); });
@@ -666,7 +765,7 @@ export default defineContentScript({
     });
     observer = new MutationObserver(() => ensureComposerActions());
     observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-label', 'disabled', 'data-testid'] });
-    refreshTimer = window.setInterval(() => { ensureComposerActions(); syncTheme(); }, 700);
+    refreshTimer = window.setInterval(() => { ensureComposerActions(); syncTheme(); handleConversationRouteChange(); }, 700);
     document.addEventListener('keydown', event => {
       if (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
       if (event.key !== 'Tab' && event.key !== 'Enter') return;
