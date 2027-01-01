@@ -3,11 +3,20 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Default Popup Title</title>
+    <title>QueueIt</title>
     <meta name="manifest.type" content="browser_action" />
+    <style>
+      *{box-sizing:border-box}body{margin:0;width:340px;min-height:190px;background:#f7f6fb;color:#1b1b1f;font:13px/1.45 Inter,Roboto,system-ui,sans-serif}
+      #root{padding:18px}.fallback{display:flex;gap:11px;align-items:center}.mark{width:38px;height:38px;border-radius:13px;background:#6750a4;color:white;display:grid;place-items:center;font-size:20px;font-weight:700}
+      h1{font-size:17px;margin:0}p{color:#666575;margin:3px 0 0}.help{margin-top:18px;background:white;border:1px solid #e7e4ee;border-radius:13px;padding:13px}
+      .hint{font-size:12px;line-height:1.5}.fallback strong{color:#6750a4}
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div class="fallback"><div class="mark">Q</div><div><h1>QueueIt</h1><p>Prompt queue for ChatGPT</p></div></div>
+      <div class="help"><div class="hint">Open <strong>chatgpt.com</strong>. QueueIt adds a small <strong>Q</strong> button at the bottom-right of the page. Open it to add and manage prompts. While ChatGPT is responding, type your next prompt and press <strong>Tab</strong> to queue it.</div></div>
+    </div>
     <script type="module" src="./main.tsx"></script>
   </body>
 </html>
