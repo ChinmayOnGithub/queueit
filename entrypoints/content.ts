@@ -1,4 +1,4 @@
-import { acknowledgeQueueItem, canSubmitNextPrompt, classifySubmitObservation, firstUnfinishedIndex, normalizePrompt, shouldShowQueueAction } from '../lib/delivery-contract';
+import { acknowledgeQueueItem, canSubmitNextPrompt, classifySubmitObservation, firstUnfinishedIndex, isExactPromptMatch, normalizePrompt, shouldShowQueueAction } from '../lib/delivery-contract';
 type ItemStatus = 'pending' | 'approval' | 'processing' | 'sending' | 'completed' | 'blocked';
 type QueueItem = { id: string; text: string; status: ItemStatus; reason?: string };
 type TraceLevel = 'debug' | 'info' | 'warn' | 'error';
@@ -105,7 +105,7 @@ function isActionButtonVisible(button: HTMLButtonElement): boolean {
 }
 function stopButton(): HTMLButtonElement | null {
   const form = composerForm();
-  const selectors = ['button[data-testid="stop-button"]', 'button[data-testid*="stop" i]', 'button[aria-label*="stop" i]', 'button[title*="stop" i]'];
+  const selectors = ['button[data-testid="stop-button"]', 'button[data-test-id="stop-button"]', 'button[data-testid*="stop" i]', 'button[data-test-id*="stop" i]', 'button[aria-label*="stop" i]', 'button[title*="stop" i]'];
   const roots: ParentNode[] = form ? [form, document] : [document];
   for (const root of roots) {
     for (const selector of selectors) {
@@ -140,11 +140,11 @@ function sendButton(): HTMLButtonElement | null {
       seen.add(element);
       const label = [
         element.getAttribute('aria-label'), element.getAttribute('title'),
-        element.getAttribute('data-testid'), element.innerText, element.textContent,
+        element.getAttribute('data-testid'), element.getAttribute('data-test-id'), element.innerText, element.textContent,
         element instanceof HTMLInputElement ? element.value : ''
       ].filter(Boolean).join(' ').replace(/\\s+/g, ' ').trim().toLowerCase();
       if (/stop|voice|microphone|dictat|audio|record|attach|upload|search|menu/.test(label)) continue;
-      const testId = (element.getAttribute('data-testid') ?? '').toLowerCase();
+      const testId = (element.getAttribute('data-testid') ?? element.getAttribute('data-test-id') ?? '').toLowerCase();
       const explicitSend = testId === 'send-button' || /(^|\\b)(send|submit)(\\b|$)/.test(label) || /send|submit/.test(testId);
       const submit = element instanceof HTMLButtonElement && element.type === 'submit' || element instanceof HTMLInputElement && element.type === 'submit';
       if (!explicitSend && !submit) continue;
@@ -194,12 +194,20 @@ function userMessages(): HTMLElement[] {
   ]);
 }
 function assistantMessages(): HTMLElement[] {
-  return collectMessageNodes([
+  const nodes = collectMessageNodes([
     '[data-message-author-role="assistant"]',
     '[data-chatgpt-search-unit-key$=":assistant"]',
     '[data-content-search-unit-key$=":assistant"]',
     '[data-markdown-text-style="assistant-message"]'
   ]);
+  // In one current app-shell variant the role is on an h4, while the actual
+  // answer body is a sibling. Resolve the enclosing assistant search unit.
+  for (const roleNode of Array.from(document.querySelectorAll<HTMLElement>('[data-conversation-role="assistant"]'))) {
+    const unit = roleNode.closest<HTMLElement>('[data-chatgpt-search-unit-key$=":assistant"], [data-content-search-unit-key$=":assistant"]')
+      ?? roleNode.parentElement;
+    if (unit?.isConnected && !unit.closest('#queueit-host') && !nodes.includes(unit)) nodes.push(unit);
+  }
+  return nodes;
 }
 function messageText(node: HTMLElement, role: 'user' | 'assistant'): string {
   const selectors = role === 'assistant'
@@ -228,7 +236,7 @@ function isGenerating(): boolean {
   const form = composer?.closest('form');
   const submit = form?.querySelector<HTMLButtonElement>('#composer-submit-button, button[data-testid="stop-button"], button[data-testid="send-button"]');
   if (submit && isActionButtonVisible(submit)) {
-    const mode = [submit.dataset.testid, submit.getAttribute('aria-label'), submit.title].filter(Boolean).join(' ').toLowerCase();
+    const mode = [submit.dataset.testid, submit.getAttribute('data-test-id'), submit.getAttribute('aria-label'), submit.title].filter(Boolean).join(' ').toLowerCase();
     if (/stop|cancel generation/.test(mode)) return true;
   }
   return !!stopButton();
@@ -267,7 +275,7 @@ function findMatchingNewUserTurn(expected: string, previous: Map<HTMLElement, st
   // substring matching or taking the first match can bind to an older turn.
   return userMessages().filter(node => {
     const text = messageText(node, 'user');
-    return text === normalizedExpected
+    return isExactPromptMatch(normalizedExpected, text)
       && (!previous.has(node) || normalizePrompt(previous.get(node) ?? '') !== text);
   }).at(-1) ?? null;
 }
