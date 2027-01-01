@@ -104,7 +104,7 @@ function sendButton(): HTMLButtonElement | null {
   const scopes: Array<{ name: string; root: ParentNode | null }> = [
     { name: 'composer-form', root: form },
     { name: 'composer-parent', root: form?.parentElement ?? composer.parentElement },
-    { name: 'composer-region', root: composer.parentElement?.parentElement },
+    { name: 'composer-region', root: composer.parentElement?.parentElement ?? null },
   ];
   const seen = new Set<HTMLButtonElement>();
   const candidates: Array<{ button: HTMLButtonElement; scope: string; score: number }> = [];
