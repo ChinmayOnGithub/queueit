@@ -348,7 +348,7 @@ async function processItem(item: QueueItem): Promise<'completed' | 'not-sent' | 
   if (readComposer(composer)) { trace('warn', 'delivery.composer', 'Composer contains a user draft; refusing to overwrite it.'); return 'not-sent'; }
   // Snapshot both node identity and text before touching the composer. ChatGPT can
   // update/recycle a turn node in place, so a count-only check can miss a real send.
-  const oldUserText = new Map<HTMLElement, string>(userMessages().map(node => [node, (node.innerText || node.textContent || '').replace(/\\u00a0/g, ' ').replace(/\\s+/g, ' ').trim()] as [HTMLElement, string]));
+  const oldUserText = new Map<HTMLElement, string>(userMessages().map(node => [node, node.innerText || node.textContent || ''] as [HTMLElement, string]));
   const oldAssistants = assistantMessages().length;
   const expectedPrompt = normalizePrompt(item.text);
   if (!expectedPrompt) return 'not-sent';
