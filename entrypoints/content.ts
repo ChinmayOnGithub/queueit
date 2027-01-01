@@ -1,9 +1,10 @@
-type ItemStatus = 'pending' | 'sending' | 'completed' | 'blocked';
-type QueueItem = { id: string; text: string; status: ItemStatus };
+type ItemStatus = 'pending' | 'approval' | 'sending' | 'completed' | 'blocked';
+type QueueItem = { id: string; text: string; status: ItemStatus; reason?: string };
 type QueueState = { status: 'idle' | 'running' | 'paused' | 'stopped' | 'completed' | 'blocked'; items: QueueItem[]; currentIndex: number; message?: string; updatedAt: number; conversationUrl?: string };
 const SETTINGS_KEY = 'queueit.settings';
 let stateKey = 'queueit.state.unbound';
 let themeMode: 'auto' | 'light' | 'dark' = 'auto';
+let autoSend = true;
 let boundTabId: number | null = null;
 let boundUrl = location.href;
 let initialized = false;
@@ -97,7 +98,8 @@ function escapeHtml(value: string) {
 function statusText(item: QueueItem) {
   if (item.status === 'completed') return 'Sent';
   if (item.status === 'sending') return 'Waiting for response';
-  if (item.status === 'blocked') return 'Needs review';
+  if (item.status === 'approval') return 'Awaiting approval';
+  if (item.status === 'blocked') return 'Check delivery';
   return 'Queued';
 }
 function ensureHost() {
@@ -150,8 +152,8 @@ function renderCards() {
     const current = item.status === 'sending' || index === state.currentIndex;
     return `<section class="queue-card" data-id="${escapeHtml(item.id)}" data-current="${current}">
       <div class="card-head"><span class="number">${index + 1}</span><span class="summary">${escapeHtml(item.text.replace(/\s+/g, ' ').trim())}</span><span class="state">${statusText(item)}</span></div>
-      <div class="expanded">${escapeHtml(item.text)}</div>
-      ${item.status === 'sending' ? '' : `<div class="card-actions"><button data-action="edit">Edit</button><button class="delete" data-action="delete">Delete</button></div><div class="edit-box"><textarea aria-label="Edit queued prompt">${escapeHtml(item.text)}</textarea><div class="edit-actions"><button data-action="cancel">Cancel</button><button class="save" data-action="save">Save</button></div></div>`}
+      <div class="expanded">${escapeHtml(item.text)}${item.reason ? `\n\n${escapeHtml(item.reason)}` : ''}</div>
+      ${item.status === 'sending' ? '' : `<div class="card-actions">${item.status === 'approval' ? '<button data-action="approve">Approve & send</button>' : ''}${item.status === 'blocked' ? '<button data-action="retry">I checked — retry</button>' : ''}<button data-action="edit">Edit</button><button class="delete" data-action="delete">Delete</button></div><div class="edit-box"><textarea aria-label="Edit queued prompt">${escapeHtml(item.text)}</textarea><div class="edit-actions"><button data-action="cancel">Cancel</button><button class="save" data-action="save">Save</button></div></div>`}
     </section>`;
   }).join('');
   cards.querySelectorAll<HTMLElement>('.queue-card').forEach(card => {
@@ -164,6 +166,8 @@ function renderCards() {
     card.querySelectorAll<HTMLButtonElement>('[data-action]').forEach(button => button.addEventListener('click', event => {
       event.stopPropagation();
       const action = button.dataset.action;
+      if (action === 'approve') approveItem(item.id);
+      if (action === 'retry') retryItem(item.id);
       if (action === 'edit') { card.dataset.editing = 'true'; card.querySelector('textarea')?.focus(); }
       if (action === 'cancel') { card.dataset.editing = 'false'; }
       if (action === 'save') {
@@ -250,11 +254,32 @@ function captureDraft(composer: HTMLElement) {
   void startQueue();
 }
 function addPrompt(text: string) {
-  state.items.push({ id: crypto.randomUUID(), text, status: 'pending' });
+  state.items.push({ id: crypto.randomUUID(), text, status: autoSend ? 'pending' : 'approval' });
   if (state.status === 'completed' || state.status === 'stopped') state.status = 'idle';
   state.currentIndex = state.items.findIndex(item => item.status !== 'completed');
-  state.message = 'Prompt added.';
+  state.message = autoSend ? 'Prompt added. Queue will send it when ChatGPT is ready.' : 'Prompt added. Approval is required before sending.';
   void persist();
+}
+function approveItem(id: string) {
+  const item = state.items.find(entry => entry.id === id);
+  if (!item || item.status !== 'approval') return;
+  item.status = 'pending';
+  item.reason = undefined;
+  state.status = 'paused';
+  state.message = 'Prompt approved. Queue is starting.';
+  void persist();
+  void startQueue();
+}
+function retryItem(id: string) {
+  const item = state.items.find(entry => entry.id === id);
+  if (!item || item.status !== 'blocked') return;
+  item.status = 'pending';
+  item.reason = undefined;
+  state.status = 'paused';
+  state.message = 'Retry requested after manual delivery check.';
+  recalculateIndex();
+  void persist();
+  void startQueue();
 }
 function recalculateIndex() {
   const activeIndex = state.items.findIndex(item => item.status === 'sending');
@@ -276,7 +301,7 @@ function editItem(id: string, text: string) {
   const item = state.items.find(entry => entry.id === id);
   if (!item || item.status === 'sending' || !text.trim()) return;
   item.text = text.trim();
-  if (item.status === 'blocked') { item.status = 'pending'; if (state.status === 'blocked') state.status = 'paused'; }
+  if (item.status === 'blocked') { item.status = autoSend ? 'pending' : 'approval'; item.reason = undefined; if (state.status === 'blocked') state.status = 'paused'; }
   void persist();
 }
 function currentConversationUrl() { return `${location.origin}${location.pathname}`; }
@@ -360,6 +385,19 @@ async function startQueue() {
         const item = state.items[state.currentIndex];
         if (!item) break;
         if (item.status === 'completed') { state.currentIndex++; continue; }
+        if (!autoSend && item.status === 'pending') {
+          item.status = 'approval';
+          state.status = 'paused';
+          state.message = 'This prompt is waiting for your approval. Choose Approve & send on its card.';
+          await persist();
+          break;
+        }
+        if (item.status === 'approval') {
+          state.status = 'paused';
+          state.message = 'This prompt is waiting for your approval. Choose Approve & send on its card.';
+          await persist();
+          break;
+        }
         if (item.status === 'blocked') {
           state.status = 'blocked';
           state.message = 'This prompt needs review before it can run. Edit it or use Retry after checking ChatGPT.';
@@ -374,6 +412,9 @@ async function startQueue() {
             state.message = 'Queue paused before the next prompt was sent.';
           } else {
             item.status = 'blocked';
+            item.reason = result === 'uncertain'
+              ? 'The prompt may have been sent, but QueueIt could not confirm the finished response. Check the chat before retrying.'
+              : 'QueueIt could not confirm that ChatGPT accepted the prompt. Check whether it appears in the conversation before retrying.';
             state.status = 'blocked';
             state.message = result === 'uncertain'
               ? 'ChatGPT may have received this prompt, but completion was not confirmed. Check the conversation before retrying.'
@@ -412,12 +453,7 @@ function handleCommand(message: { type?: string; id?: string; text?: string }) {
   if (message.type === 'QUEUEIT_EDIT' && message.id && message.text) editItem(message.id, message.text);
   if (message.type === 'QUEUEIT_RETRY') {
     const item = state.items[state.currentIndex];
-    if (item && state.status === 'blocked') {
-      item.status = 'pending';
-      state.status = 'paused';
-      state.message = 'Prompt reset. Check ChatGPT, then resume the queue.';
-      void persist();
-    }
+    if (item) retryItem(item.id);
   }
 }
 export default defineContentScript({
@@ -430,17 +466,24 @@ export default defineContentScript({
       boundTabId = typeof context?.tabId === 'number' ? context.tabId : null;
       stateKey = `queueit.state.tab.${boundTabId ?? 'fallback'}`;
       const settingsData = await browser.storage.local.get(SETTINGS_KEY);
-      const settings = settingsData[SETTINGS_KEY] as { theme?: 'auto' | 'light' | 'dark' } | undefined;
+      const settings = settingsData[SETTINGS_KEY] as { theme?: 'auto' | 'light' | 'dark'; autoSend?: boolean } | undefined;
       themeMode = settings?.theme ?? 'auto';
+      autoSend = settings?.autoSend !== false;
       syncTheme();
       const data = await browser.storage.local.get(stateKey);
       const saved = data[stateKey] as QueueState | undefined;
       if (saved) {
         state = saved;
+        for (const item of state.items) {
+          if (item.status === 'blocked' && !item.reason) item.reason = 'QueueIt could not confirm delivery. Check the conversation before retrying.';
+        }
         if (state.status === 'running') {
           state.status = 'blocked';
           const item = state.items[state.currentIndex];
-          if (item && item.status !== 'completed') item.status = 'blocked';
+          if (item && item.status !== 'completed') {
+            item.status = 'blocked';
+            item.reason = 'The tab reloaded while this prompt was in progress. Check the conversation before retrying to avoid sending it twice.';
+          }
           state.message = 'Queue was interrupted by a page reload. Check ChatGPT before retrying.';
           void persist();
         }
@@ -451,9 +494,14 @@ export default defineContentScript({
     })().catch(error => console.error('[QueueIt] Could not restore queue state', error));
     browser.storage.onChanged.addListener((changes: Record<string, { newValue?: unknown }>, areaName: string) => {
       if (areaName === 'local' && changes[SETTINGS_KEY]) {
-        const settings = changes[SETTINGS_KEY].newValue as { theme?: 'auto' | 'light' | 'dark' } | undefined;
+        const settings = changes[SETTINGS_KEY].newValue as { theme?: 'auto' | 'light' | 'dark'; autoSend?: boolean } | undefined;
         themeMode = settings?.theme ?? 'auto';
+        autoSend = settings?.autoSend !== false;
         syncTheme();
+        if (autoSend) {
+          for (const item of state.items) if (item.status === 'approval') item.status = 'pending';
+          if (state.items.some(item => item.status === 'pending')) void startQueue();
+        }
       }
     });
     browser.runtime.onMessage.addListener((message: { type?: string; id?: string; text?: string }) => {
