@@ -70,3 +70,10 @@ export function acknowledgeQueueItem<T extends { id: string }>(items: readonly T
   if (index < 0) return { pending: [...items], acknowledged: null };
   return { pending: items.filter(item => item.id !== id), acknowledged: items[index] ?? null };
 }
+
+
+/** A sent prompt must match the whole user turn, not an older substring match. */
+export function isExactPromptMatch(expected: string, observed: string): boolean {
+  const target = normalizePrompt(expected);
+  return target.length > 0 && normalizePrompt(observed) === target;
+}
