@@ -9,6 +9,8 @@ export default function App() {
   const [queue, setQueue] = useState<State>(empty);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [draft, setDraft] = useState('');
 
   async function refresh() {
     const data = await browser.storage.local.get(KEY);
@@ -24,17 +26,17 @@ export default function App() {
     return () => browser.storage.onChanged.removeListener(listener);
   }, []);
 
-  async function command(type: string) {
+  async function command(type: string, payload: Record<string, string> = {}) {
     setError('');
     setBusy(true);
     try {
       const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
       const url = tab?.url ?? '';
       if (!tab?.id || !(url.startsWith('https://chatgpt.com/') || url.startsWith('https://chat.openai.com/'))) {
-        setError('Open ChatGPT in the active tab to control this queue.');
+        setError('Open ChatGPT in the active tab to manage this queue.');
         return;
       }
-      const result = await browser.tabs.sendMessage(tab.id, { type });
+      const result = await browser.tabs.sendMessage(tab.id, { type, ...payload });
       if (result?.error) setError(result.error);
       await refresh();
     } catch {
@@ -42,6 +44,16 @@ export default function App() {
     } finally {
       setBusy(false);
     }
+  }
+
+  function beginEdit(item: Item) {
+    setEditing(item.id);
+    setDraft(item.text);
+  }
+  async function saveEdit(id: string) {
+    if (!draft.trim()) return;
+    await command('QUEUEIT_EDIT', { id, text: draft.trim() });
+    setEditing(null);
   }
 
   const running = queue.status === 'running';
@@ -57,10 +69,14 @@ export default function App() {
 
     <section className="queue-section">
       <div className="section-heading"><h2>Queue</h2><span>{pending.length} remaining · {queue.items.length} total</span></div>
-      {queue.items.length === 0 ? <div className="empty">No prompts queued. Type in ChatGPT while it responds and press Tab, or use the Queue action beside the composer.</div> :
+      {queue.items.length === 0 ? <div className="empty">No prompts queued. Type in ChatGPT while it responds and press Enter or Tab to queue the draft.</div> :
         <ol>{queue.items.map((item, index) => <li key={item.id}>
           <span className={`item-state ${item.status}`}>{item.status === 'completed' ? '✓' : index + 1}</span>
-          <div className="item-copy"><p>{item.text}</p><small>{item.status === 'sending' ? 'Waiting for response' : item.status}</small></div>
+          <div className="item-copy">
+            {editing === item.id
+              ? <><textarea className="edit-input" value={draft} onChange={event => setDraft(event.target.value)} /><div className="item-actions"><button disabled={busy || !draft.trim()} onClick={() => void saveEdit(item.id)}>Save</button><button className="text-button" onClick={() => setEditing(null)}>Cancel</button></div></>
+              : <><p>{item.text}</p><small>{item.status === 'sending' ? 'Waiting for response' : item.status}</small>{item.status !== 'sending' && <div className="item-actions"><button disabled={busy} onClick={() => beginEdit(item)}>Edit</button><button className="text-button" disabled={busy} onClick={() => void command('QUEUEIT_DELETE', { id: item.id })}>Delete</button></div>}</>}
+          </div>
         </li>)}</ol>}
     </section>
 
