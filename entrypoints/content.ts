@@ -130,13 +130,13 @@ async function waitForReady():Promise<boolean>{
   for(let i=0;i<600;i++){if(!running||pauseRequested||stopRequested)return false;if(findComposer()&&!isGenerating()&&!readComposer(findComposer()!).trim())return true;await sleep(400);}
   return false;
 }
-async function processItem(item:QueueItem):Promise<boolean>{
-  if(!(await waitForReady()))return false;
-  const input=findComposer(),send=sendButton();if(!input||!send||send.disabled)return false;
-  if(readComposer(input).trim())return false;
+async function processItem(item:QueueItem):Promise<'completed'|'not-sent'|'uncertain'>{
+  if(!(await waitForReady()))return 'not-sent';
+  const input=findComposer(),send=sendButton();if(!input||!send||send.disabled)return 'not-sent';
+  if(readComposer(input).trim())return 'not-sent';
   const oldCount=assistantMessages().length;
   writeComposer(input,item.text);await sleep(150);
-  const button=sendButton();if(!button||button.disabled)return false;
+  const button=sendButton();if(!button||button.disabled)return 'not-sent';
   button.click();
   item.status='sending';state.message='Waiting for ChatGPT to finish…';await persist();
   let sawStart=false,lastText='',stableAt=0,observedNewAssistant=false;
@@ -146,11 +146,11 @@ async function processItem(item:QueueItem):Promise<boolean>{
     const last=messages[messages.length-1];const text=last?.innerText?.trim()||'';
     if((sawStart||observedNewAssistant)&&!isGenerating()&&text){
       if(text!==lastText){lastText=text;stableAt=Date.now();}
-      else if(Date.now()-stableAt>2200)return true;
+      else if(Date.now()-stableAt>2200)return 'completed';
     }else{lastText='';stableAt=0;}
     await sleep(400);
   }
-  return false;
+  return 'uncertain';
 }
 async function startQueue(){
   if(loop){return;}running=true;pauseRequested=false;stopRequested=false;state.status='running';state.message='Queue is running.';await persist();
@@ -159,8 +159,8 @@ async function startQueue(){
       while(running&&state.currentIndex<state.items.length){
         const item=state.items[state.currentIndex];if(!item)break;
         if(item.status==='completed'){state.currentIndex++;continue;}
-        const ok=await processItem(item);
-        if(!ok){if(pauseRequested||stopRequested){state.status=stopRequested?'stopped':'paused';state.message='Paused before sending the next prompt.';item.status='pending';}else if(running){item.status='blocked';state.status='blocked';state.message='Queue stopped because ChatGPT readiness or completion could not be confirmed. Check the conversation before retrying.';}else{state.status='blocked';state.message='Queue interrupted. Check ChatGPT before retrying.';}await persist();break;}
+        const result=await processItem(item);
+        if(result!=='completed'){if(result==='not-sent'&&(pauseRequested||stopRequested)){state.status=stopRequested?'stopped':'paused';state.message='Paused before sending the next prompt.';item.status='pending';}else{item.status='blocked';state.status='blocked';state.message='Queue stopped because delivery or completion could not be confirmed. Check ChatGPT before retrying; QueueIt will not resend automatically.';}await persist();break;}
         item.status='completed';state.currentIndex++;await persist();
         if(pauseRequested||stopRequested){state.status=stopRequested?'stopped':'paused';state.message=stopRequested?'Stopped after the current response. Remaining prompts are saved.':'Paused after the current response.';await persist();break;}
       }
