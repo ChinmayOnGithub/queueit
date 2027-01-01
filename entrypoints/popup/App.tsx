@@ -10,12 +10,12 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   async function refresh() {
     const data = await browser.storage.local.get(KEY);
-    setQueue(data[KEY] ?? empty);
+    setQueue((data[KEY] as State | undefined) ?? empty);
   }
   useEffect(() => {
     void refresh();
-    const listener = (changes: Record<string, { newValue?: State }>) => {
-      if (changes[KEY]?.newValue) setQueue(changes[KEY].newValue!);
+    const listener = (changes: Record<string, { newValue?: unknown }>) => {
+      if (changes[KEY]?.newValue) setQueue(changes[KEY].newValue as State);
     };
     browser.storage.onChanged.addListener(listener);
     return () => browser.storage.onChanged.removeListener(listener);
