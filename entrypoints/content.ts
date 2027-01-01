@@ -3,6 +3,9 @@ type QueueState = { status: 'idle' | 'running' | 'paused' | 'stopped' | 'complet
 const KEY = 'queueit.state';
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 let active = false;
+let sentCurrent = false;
+let pauseAfterCurrent = false;
+let stopAfterCurrent = false;
 let loopPromise: Promise<void> | null = null;
 
 async function readState(): Promise<QueueState> {
@@ -59,6 +62,7 @@ async function deliver(item: QueueItem): Promise<'completed' | 'blocked' | 'paus
   const currentSend = sendButton();
   if (!currentSend || currentSend.disabled) return 'blocked';
   currentSend.click();
+  sentCurrent = true;
   let sawGeneration = false;
   let stableText = '';
   let stableSince = 0;
@@ -82,6 +86,9 @@ async function deliver(item: QueueItem): Promise<'completed' | 'blocked' | 'paus
 async function runQueue() {
   if (loopPromise) return loopPromise;
   active = true;
+  sentCurrent = false;
+  pauseAfterCurrent = false;
+  stopAfterCurrent = false;
   loopPromise = (async () => {
     try {
       let state = await readState();
@@ -105,6 +112,14 @@ async function runQueue() {
         }
         item.status = 'completed';
         state.currentIndex = index + 1;
+        sentCurrent = false;
+        if (stopAfterCurrent || pauseAfterCurrent) {
+          state.status = stopAfterCurrent ? 'stopped' : 'paused';
+          state.message = stopAfterCurrent ? 'Stopped after the current response. Pending prompts were kept.' : 'Paused after the current response.';
+          await writeState(state);
+          active = false;
+          break;
+        }
         state.message = '';
         await writeState(state);
       }
@@ -128,6 +143,15 @@ async function runQueue() {
 export default defineContentScript({
   matches: ['https://chatgpt.com/*'],
   main() {
+    void readState().then(async state => {
+      if (state.status === 'running') {
+        const item = state.items[state.currentIndex];
+        if (item && item.status !== 'completed') item.status = 'failed';
+        state.status = 'blocked';
+        state.message = 'Queue was interrupted by a tab or extension reload. Check ChatGPT before retrying to avoid a duplicate.';
+        await writeState(state);
+      }
+    });
     browser.runtime.onMessage.addListener(async (message: { type: string }) => {
       if (message.type === 'QUEUEIT_START') {
         const state = await readState();
@@ -141,10 +165,17 @@ export default defineContentScript({
         return { ok: true };
       }
       if (message.type === 'QUEUEIT_PAUSE' || message.type === 'QUEUEIT_STOP') {
-        active = false;
         const state = await readState();
-        state.status = message.type === 'QUEUEIT_STOP' ? 'stopped' : 'paused';
-        state.message = message.type === 'QUEUEIT_STOP' ? 'Stopped. Pending prompts were kept.' : 'Paused by you.';
+        if (sentCurrent) {
+          if (message.type === 'QUEUEIT_STOP') stopAfterCurrent = true;
+          else pauseAfterCurrent = true;
+          state.status = 'running';
+          state.message = message.type === 'QUEUEIT_STOP' ? 'Stop requested. Waiting for the current response to finish safely.' : 'Pause requested. Waiting for the current response to finish safely.';
+        } else {
+          active = false;
+          state.status = message.type === 'QUEUEIT_STOP' ? 'stopped' : 'paused';
+          state.message = message.type === 'QUEUEIT_STOP' ? 'Stopped. Pending prompts were kept.' : 'Paused by you.';
+        }
         await writeState(state);
         return { ok: true };
       }
