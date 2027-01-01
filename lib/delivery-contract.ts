@@ -50,3 +50,10 @@ export function canSubmitNextPrompt(signals: ReadinessSignals): boolean {
   return !signals.generationActive && !signals.busy && !signals.unansweredUserTurn
     && signals.composerEmpty && signals.assistantResponsePresent;
 }
+
+
+/** FIFO: never skip a blocked prompt to run a later item. */
+export function firstUnfinishedIndex(statuses: readonly string[]): number {
+  const index = statuses.findIndex(status => status !== 'completed');
+  return index < 0 ? statuses.length : index;
+}
