@@ -94,8 +94,8 @@ function render() {
     if (action === 'hide') { panelHost?.setAttribute('data-open','false'); return; }
     if (action === 'add' && draftBox?.value.trim()) { addPrompt(draftBox.value.trim()); return; }
     if (action === 'start') { void startQueue(); return; }
-    if (action === 'pause') { state.status='paused'; state.message='Pause requested. The current response will finish; no next prompt will be sent.'; running=false; void persist(); return; }
-    if (action === 'stop') { running=false; state.status='stopped'; state.message='Stopped. Remaining prompts are saved.'; void persist(); return; }
+    if (action === 'pause') { pauseRequested=true; state.message='Pause requested. The current response will finish; no next prompt will be sent.'; void persist(); return; }
+    if (action === 'stop') { stopRequested=true; state.message='Stop requested. The current response will finish; remaining prompts will be saved.'; void persist(); return; }
     if (action === 'clear') { state={status:'idle',items:[],currentIndex:0,updatedAt:Date.now()}; void persist(); return; }
     if (action === 'retry') { const item=state.items[state.currentIndex]; if(item){item.status='pending';state.status='paused';state.message='Review ChatGPT and retry only if the prompt was not sent.';void persist();} return; }
     if ((action==='up'||action==='down'||action==='delete') && id) {
