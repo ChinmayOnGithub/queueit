@@ -555,7 +555,7 @@ async function waitForReady(expectedUrl: string): Promise<boolean> {
 async function processItem(item: QueueItem): Promise<'completed' | 'not-sent' | 'uncertain'> {
   const startedAt = Date.now();
   const expectedUrl = state.conversationUrl ?? currentConversationUrl();
-  trace('info', 'delivery.prepare', 'Preparing queued prompt.', { itemId: item.id, conversation: expectedUrl });
+  trace('info', 'delivery.prepare', 'Preparing queued prompt.', { itemId: item.id, prompt: normalizePrompt(item.text).slice(0, 240), promptLength: item.text.length, conversation: expectedUrl });
   if (currentConversationUrl() !== expectedUrl) { trace('error', 'delivery.conversation', 'Conversation changed before submission.', { expectedUrl, actualUrl: currentConversationUrl() }); return 'not-sent'; }
   const readyAt = Date.now();
   if (!(await waitForReady(expectedUrl))) { trace('warn', 'delivery.ready', 'Composer did not become ready before the wait ended.', { running, pauseRequested, stopRequested, composerFound: !!findComposer(), generating: isGenerating() }, Date.now() - readyAt); return 'not-sent'; }
@@ -603,11 +603,11 @@ async function processItem(item: QueueItem): Promise<'completed' | 'not-sent' | 
     trace(observation === 'ambiguous' ? 'error' : 'warn', 'delivery.ack-timeout', 'Send click was dispatched but no matching new user turn was observed.', { timeoutMs: Date.now() - submitAt, observation, composerAfter: remainingText === '' ? 'empty' : remainingText === '<composer-missing>' ? 'missing' : 'still-has-text', userTurnCountBefore: oldUserText.size, userTurnCountAfter: userMessages().length, visiblePageErrors: JSON.stringify(pageErrors), url: location.href });
     return observation === 'ambiguous' ? 'uncertain' : 'not-sent';
   }
-  trace('info', 'delivery.acknowledged', 'Matching user turn observed in conversation.', { acknowledgementMs: Date.now() - submitAt, userTurnCount: userMessages().length });
+  trace('info', 'delivery.acknowledged', 'Matching user turn observed in conversation.', { itemId: item.id, prompt: expectedPrompt.slice(0, 240), acknowledgementMs: Date.now() - submitAt, userTurnCount: userMessages().length });
   item.status = 'sending';
   state.message = 'Prompt sent. Waiting for ChatGPT response…';
   await persist();
-  trace('info', 'response.wait-start', 'Waiting for assistant response.', { baselineAssistantTurns: oldAssistantText.size });
+  trace('info', 'response.wait-start', 'Waiting for the assistant response to this exact prompt.', { itemId: item.id, prompt: expectedPrompt.slice(0, 240), baselineAssistantTurns: oldAssistantText.size });
   let responseSeen = false;
   let lastText = '';
   let stableAt = 0;
