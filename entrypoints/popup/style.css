@@ -36,3 +36,18 @@ footer { margin-top: 18px; padding-top: 12px; border-top: 1px solid #e8e8e8; col
   select { background: #303030; border-color: #555; color: #fff; color-scheme: dark; }
 }
 :root[data-theme='dark'] body { background: #212121; color: #fff; }
+
+.diagnostic-actions { display:flex; gap:8px; margin:10px 0; }
+.diagnostic-actions button { border:1px solid #d8d8d8; border-radius:9px; padding:8px 10px; background:#fff; color:inherit; font:600 11px ui-sans-serif,system-ui,sans-serif; cursor:pointer; }
+.diagnostic-actions button:disabled { opacity:.45; cursor:not-allowed; }
+.trace-list { display:flex; flex-direction:column; gap:6px; max-height:260px; overflow:auto; }
+.trace-entry { border:1px solid #e6e6e6; border-left:3px solid #777; border-radius:8px; padding:7px 8px; }
+.trace-entry > div { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.trace-entry strong { font-size:11px; overflow-wrap:anywhere; }
+.trace-entry time,.trace-entry small { color:#777; font-size:10px; white-space:nowrap; }
+.trace-entry p { margin:4px 0 0; font-size:11px; line-height:15px; overflow-wrap:anywhere; }
+.trace-warn { border-left-color:#c58b00; }
+.trace-error { border-left-color:#c62828; }
+:root[data-theme='dark'] .diagnostic-actions button { background:#303030; border-color:#555; color:#fff; }
+:root[data-theme='dark'] .trace-entry { border-color:#414141; }
+:root[data-theme='dark'] .trace-entry time,:root[data-theme='dark'] .trace-entry small { color:#aaa; }
