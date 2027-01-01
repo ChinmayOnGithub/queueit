@@ -52,3 +52,13 @@ Before calling delivery production-reliable, add automated DOM fixtures and live
 - Browser restart and interrupted submission recovery.
 
 The current implementation fails closed on an ambiguous delivery or unexpected conversation navigation. It does not claim to solve every ChatGPT DOM variation.
+
+
+## Queue visibility and in-flight prompt handling (2027-01-01)
+
+A further review found two lifecycle hazards in QueueIt:
+
+- The composer action hid ChatGPT's native Stop button with `display:none`, while generation detection still queried that hidden node. The detector could therefore report a completed response as still generating. QueueIt now leaves the native Stop control visible, filters for a visible/enabled provider Stop button, excludes QueueIt's own injected Send now button from provider send discovery, and refreshes composer actions on input/composition and provider DOM changes.
+- A prompt remained in the pending list until its assistant response completed. This conflated "pending" with "accepted and processing". QueueIt now removes the exact item from the pending FIFO list as soon as its matching new user turn is acknowledged, stores it as a separate in-flight record, and does not send the next pending item until that exact assistant response completes. If the tab reloads or response completion becomes uncertain, the in-flight prompt is restored at the head as blocked so it cannot be lost or silently duplicated.
+
+The new contract tests cover composer action visibility and exact-ID acknowledgement/removal. This is still DOM integration that must be smoke-tested against the live ChatGPT UI; unit tests cannot guarantee every provider markup variation.
