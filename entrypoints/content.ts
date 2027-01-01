@@ -7,7 +7,7 @@ let loopPromise: Promise<void> | null = null;
 
 async function readState(): Promise<QueueState> {
   const stored = await browser.storage.local.get(KEY);
-  return stored[KEY] ?? { status: 'idle', items: [], currentIndex: 0, updatedAt: Date.now() };
+  return (stored[KEY] as QueueState | undefined) ?? { status: 'idle', items: [], currentIndex: 0, updatedAt: Date.now() };
 }
 async function writeState(state: QueueState) {
   state.updatedAt = Date.now();
@@ -88,6 +88,7 @@ async function runQueue() {
       while (active && state.currentIndex < state.items.length) {
         const index = state.currentIndex;
         const item = state.items[index];
+        if (!item) break;
         item.status = 'sending';
         state.status = 'running';
         state.message = 'Waiting for ChatGPT to be ready…';
@@ -151,7 +152,9 @@ export default defineContentScript({
       if (message.type === 'QUEUEIT_RETRY') {
         const state = await readState();
         if (state.status !== 'blocked') return { ok: false, error: 'Queue is not blocked.' };
-        state.items[state.currentIndex].status = 'pending';
+        const item = state.items[state.currentIndex];
+        if (!item) return { ok: false, error: 'There is no blocked prompt to retry.' };
+        item.status = 'pending';
         state.status = 'paused';
         state.message = 'Check ChatGPT. Resume only if the prompt was not sent.';
         await writeState(state);
