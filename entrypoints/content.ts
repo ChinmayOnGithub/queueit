@@ -6,6 +6,7 @@ let stateKey = 'queueit.state.unbound';
 let themeMode: 'auto' | 'light' | 'dark' = 'auto';
 let boundTabId: number | null = null;
 let boundUrl = location.href;
+let initialized = false;
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 let state: QueueState = { status: 'idle', items: [], currentIndex: 0, updatedAt: Date.now() };
 let running = false;
@@ -200,6 +201,7 @@ function restoreNativeStop() {
   previousStopDisplay = '';
 }
 function ensureComposerActions() {
+  if (!initialized) return;
   const form = composerForm();
   const composer = findComposer();
   if (!form || !composer) { composerActions?.remove(); composerActions = null; restoreNativeStop(); return; }
@@ -238,6 +240,7 @@ function ensureComposerActions() {
   composerActions.querySelector<HTMLButtonElement>('.action-send')!.disabled = !hasText || !stopButton();
 }
 function captureDraft(composer: HTMLElement) {
+  if (!initialized) return;
   const text = readComposer(composer);
   if (!text) return;
   setComposer(composer, '');
@@ -442,7 +445,9 @@ export default defineContentScript({
           void persist();
         }
       }
+      initialized = true;
       renderCards();
+      ensureComposerActions();
     })().catch(error => console.error('[QueueIt] Could not restore queue state', error));
     browser.storage.onChanged.addListener((changes: Record<string, { newValue?: unknown }>, areaName: string) => {
       if (areaName === 'local' && changes[SETTINGS_KEY]) {
@@ -463,7 +468,7 @@ export default defineContentScript({
       if (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
       if (event.key !== 'Tab' && event.key !== 'Enter') return;
       const composer = findComposer();
-      if (!composer || !(event.target instanceof Node) || !composer.contains(event.target) || !isGenerating()) return;
+      if (!initialized || !composer || !(event.target instanceof Node) || !composer.contains(event.target) || !isGenerating()) return;
       const text = readComposer(composer);
       if (!text) return;
       event.preventDefault();
