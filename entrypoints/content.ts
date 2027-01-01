@@ -135,6 +135,7 @@ export default defineContentScript({
         state.status = 'running';
         state.message = 'Queue started.';
         await writeState(state);
+        if (loopPromise) await loopPromise;
         void runQueue();
         return { ok: true };
       }
