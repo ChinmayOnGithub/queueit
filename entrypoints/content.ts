@@ -385,7 +385,6 @@ export default defineContentScript({
     });
     const refresh = () => {
       ensureComposerActions();
-      renderCards();
     };
     observer = new MutationObserver(refresh);
     observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-label', 'disabled', 'data-testid'] });
