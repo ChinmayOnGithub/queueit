@@ -513,6 +513,7 @@ function showConversationChangedPrompt(previousUrl: string, nextUrl: string) {
   if (routePromptOpen || routeDecisionForUrl === nextUrl) return;
   routePromptOpen = true;
   pauseRequested = true;
+  wakeReadinessWaiters();
   trace('warn', 'queue.conversation-changed', 'ChatGPT navigated to a different conversation while this tab had queued prompts.', {
     previousConversation: previousUrl, newConversation: nextUrl,
     pendingItems: pendingQueueItems().length, running, currentIndex: state.currentIndex
