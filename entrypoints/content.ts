@@ -237,7 +237,8 @@ function recalculateIndex() {
 }
 function deleteItem(id: string) {
   const index = state.items.findIndex(item => item.id === id);
-  if (index < 0 || state.items[index].status === 'sending') return;
+  const item = state.items[index];
+  if (!item || item.status === 'sending') return;
   state.items.splice(index, 1);
   recalculateIndex();
   if (!state.items.length) { state.status = 'idle'; state.currentIndex = 0; state.message = 'Queue is empty.'; }
