@@ -1,5 +1,7 @@
 type ItemStatus = 'pending' | 'approval' | 'sending' | 'completed' | 'blocked';
 type QueueItem = { id: string; text: string; status: ItemStatus; reason?: string };
+type TraceLevel = 'debug' | 'info' | 'warn' | 'error';
+type TraceEntry = { at: number; level: TraceLevel; stage: string; message: string; elapsedMs?: number; meta?: Record<string, string | number | boolean | null> };
 type QueueState = { status: 'idle' | 'running' | 'paused' | 'stopped' | 'completed' | 'blocked'; items: QueueItem[]; currentIndex: number; message?: string; updatedAt: number; conversationUrl?: string };
 const SETTINGS_KEY = 'queueit.settings';
 let stateKey = 'queueit.state.unbound';
@@ -10,6 +12,20 @@ let boundUrl = location.href;
 let initialized = false;
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 let state: QueueState = { status: 'idle', items: [], currentIndex: 0, updatedAt: Date.now() };
+let traceEntries: TraceEntry[] = [];
+let traceWrite: Promise<void> = Promise.resolve();
+const TRACE_LIMIT = 400;
+function trace(level: TraceLevel, stage: string, message: string, meta?: TraceEntry['meta'], elapsedMs?: number) {
+  const entry: TraceEntry = { at: Date.now(), level, stage, message, ...(elapsedMs === undefined ? {} : { elapsedMs }), ...(meta ? { meta } : {}) };
+  traceEntries.push(entry);
+  if (traceEntries.length > TRACE_LIMIT) traceEntries.splice(0, traceEntries.length - TRACE_LIMIT);
+  const key = `queueit.trace.tab.${boundTabId ?? 'fallback'}`;
+  traceWrite = traceWrite.then(async () => { await browser.storage.local.set({ [key]: traceEntries }); }).catch(error => { console.error('[QueueIt] Trace persistence failed', error); });
+  if (level === 'error') console.error('[QueueIt]', stage, message, meta ?? {});
+  else if (level === 'warn') console.warn('[QueueIt]', stage, message, meta ?? {});
+  else console.info('[QueueIt]', stage, message, meta ?? {});
+  renderCards();
+}
 let running = false;
 let pauseRequested = false;
 let stopRequested = false;
@@ -147,6 +163,7 @@ function renderCards() {
   if (!host?.isConnected) ensureHost();
   if (!cards) return;
   const visible = state.items.filter(item => item.status !== 'completed');
+  const latestTrace = traceEntries.at(-1);
   cards.innerHTML = visible.map(item => {
     const index = state.items.indexOf(item);
     const current = item.status === 'sending' || index === state.currentIndex;
@@ -155,7 +172,7 @@ function renderCards() {
       <div class="expanded">${escapeHtml(item.text)}${item.reason ? `\n\n${escapeHtml(item.reason)}` : ''}</div>
       ${item.status === 'sending' ? '' : `<div class="card-actions">${item.status === 'approval' ? '<button data-action="approve">Approve & send</button>' : ''}${item.status === 'blocked' ? '<button data-action="retry">I checked — retry</button>' : ''}<button data-action="edit">Edit</button><button class="delete" data-action="delete">Delete</button></div><div class="edit-box"><textarea aria-label="Edit queued prompt">${escapeHtml(item.text)}</textarea><div class="edit-actions"><button data-action="cancel">Cancel</button><button class="save" data-action="save">Save</button></div></div>`}
     </section>`;
-  }).join('');
+  }).join('') + `<section class="queue-card" data-diagnostics="true"><div class="card-head"><span class="number">i</span><span class="summary">${latestTrace ? `${escapeHtml(latestTrace.stage)} · ${escapeHtml(latestTrace.message)}` : 'Delivery diagnostics ready'}</span><span class="state">${traceEntries.filter(entry => entry.level === 'error').length} errors</span></div><div class="expanded">${traceEntries.slice(-12).reverse().map(entry => `${new Date(entry.at).toLocaleTimeString()} [${entry.level.toUpperCase()}] ${entry.stage}: ${entry.message}${entry.elapsedMs === undefined ? '' : ` (${entry.elapsedMs}ms)`}`).join('\\n')}</div></section>`;
   cards.querySelectorAll<HTMLElement>('.queue-card').forEach(card => {
     const item = state.items.find(entry => entry.id === card.dataset.id);
     if (!item) return;
@@ -315,24 +332,39 @@ async function waitForReady(expectedUrl: string): Promise<boolean> {
   return false;
 }
 async function processItem(item: QueueItem): Promise<'completed' | 'not-sent' | 'uncertain'> {
+  const startedAt = Date.now();
   const expectedUrl = state.conversationUrl ?? currentConversationUrl();
-  if (currentConversationUrl() !== expectedUrl || !(await waitForReady(expectedUrl))) return 'not-sent';
+  trace('info', 'delivery.prepare', 'Preparing queued prompt.', { itemId: item.id, conversation: expectedUrl });
+  if (currentConversationUrl() !== expectedUrl) { trace('error', 'delivery.conversation', 'Conversation changed before submission.', { expectedUrl, actualUrl: currentConversationUrl() }); return 'not-sent'; }
+  const readyAt = Date.now();
+  if (!(await waitForReady(expectedUrl))) { trace('warn', 'delivery.ready', 'Composer did not become ready before the wait ended.', { running, pauseRequested, stopRequested, composerFound: !!findComposer(), generating: isGenerating() }, Date.now() - readyAt); return 'not-sent'; }
+  trace('debug', 'delivery.ready', 'Composer is ready.', { waitMs: Date.now() - readyAt });
   const composer = findComposer();
   const send = sendButton();
-  if (!composer || !send || send.disabled || readComposer(composer)) return 'not-sent';
+  if (!composer) { trace('error', 'delivery.composer', 'Composer element was not found.'); return 'not-sent'; }
+  if (!send) { trace('error', 'delivery.send-control', 'Send button was not found.'); return 'not-sent'; }
+  if (send.disabled) { trace('warn', 'delivery.send-control', 'Send button is disabled.'); return 'not-sent'; }
+  if (readComposer(composer)) { trace('warn', 'delivery.composer', 'Composer contains a user draft; refusing to overwrite it.'); return 'not-sent'; }
   // Snapshot both node identity and text before touching the composer. ChatGPT can
   // update/recycle a turn node in place, so a count-only check can miss a real send.
   const oldUserText = new Map<HTMLElement, string>(userMessages().map(node => [node, (node.innerText || node.textContent || '').replace(/\\u00a0/g, ' ').replace(/\\s+/g, ' ').trim()] as [HTMLElement, string]));
   const oldAssistants = assistantMessages().length;
   const expectedPrompt = item.text.replace(/\\u00a0/g, ' ').replace(/\\s+/g, ' ').trim();
   if (!expectedPrompt) return 'not-sent';
+  trace('debug', 'delivery.composer-write', 'Writing prompt to composer.', { promptLength: item.text.length, composerTag: composer.tagName, contentEditable: composer.isContentEditable });
   setComposer(composer, item.text);
   await sleep(300);
+  const composerText = readComposer(composer);
   const updated = sendButton();
-  if (!updated || updated.disabled || readComposer(composer) !== item.text.trim()) return 'not-sent';
+  if (composerText !== item.text.trim()) { trace('error', 'delivery.composer-verify', 'Composer text did not match the queued prompt.', { expectedLength: item.text.trim().length, actualLength: composerText.length }); return 'not-sent'; }
+  if (!updated) { trace('error', 'delivery.send-control', 'Send button disappeared after composer update.'); setComposer(composer, ''); return 'not-sent'; }
+  if (updated.disabled) { trace('error', 'delivery.send-control', 'Send button remained disabled after composer update.'); setComposer(composer, ''); return 'not-sent'; }
+  trace('info', 'delivery.composer-verified', 'Composer text and send control verified.', { elapsedMs: Date.now() - startedAt });
   // A successful click is only an attempt. Do not acknowledge until the exact
   // prompt is visible in a user turn that is new or has changed since the snapshot.
+  trace('info', 'delivery.submit-attempt', 'Dispatching click on ChatGPT send control.', { buttonTestId: updated.dataset.testid ?? null, buttonLabel: updated.getAttribute('aria-label') });
   updated.click();
+  const submitAt = Date.now();
   let submitted = false;
   for (let i = 0; i < 80; i++) {
     const userList = userMessages();
@@ -344,10 +376,12 @@ async function processItem(item: QueueItem): Promise<'completed' | 'not-sent' | 
     if (submitted) break;
     await sleep(250);
   }
-  if (!submitted) return 'not-sent';
+  if (!submitted) { const composerAfter = findComposer(); const remainingText = composerAfter ? readComposer(composerAfter) : '<composer-missing>'; trace('error', 'delivery.ack-timeout', 'Send click was dispatched but no matching new user turn was observed.', { timeoutMs: Date.now() - submitAt, composerAfter: remainingText === '' ? 'empty' : remainingText === '<composer-missing>' ? 'missing' : 'still-has-text', userTurnCountBefore: oldUserText.size, userTurnCountAfter: userMessages().length }); return 'not-sent'; }
+  trace('info', 'delivery.acknowledged', 'Matching user turn observed in conversation.', { acknowledgementMs: Date.now() - submitAt, userTurnCount: userMessages().length });
   item.status = 'sending';
   state.message = 'Prompt sent. Waiting for ChatGPT response…';
   await persist();
+  trace('info', 'response.wait-start', 'Waiting for assistant response.', { baselineAssistantTurns: oldAssistants });
   let responseSeen = false;
   let lastText = '';
   let stableAt = 0;
@@ -357,22 +391,24 @@ async function processItem(item: QueueItem): Promise<'completed' | 'not-sent' | 
       if (expectedUrl.endsWith('/') && new URL(currentUrl).pathname.startsWith('/c/')) {
         state.conversationUrl = currentUrl;
         await persist();
-      } else return 'uncertain';
+      } else { trace('error', 'response.navigation', 'Conversation changed while waiting for the response.', { expectedUrl, actualUrl: currentUrl }); return 'uncertain'; }
     }
     const messages = assistantMessages();
     const last = messages.at(-1);
     const text = last?.innerText?.trim() ?? '';
-    if (messages.length > oldAssistants && text) responseSeen = true;
+    if (messages.length > oldAssistants && text && !responseSeen) { responseSeen = true; trace('info', 'response.first-token', 'Assistant response appeared.', { assistantTurnCount: messages.length, firstTextLength: text.length }); }
     if (responseSeen && text && !isGenerating()) {
       if (text !== lastText) { lastText = text; stableAt = Date.now(); }
-      else if (Date.now() - stableAt >= 2200) return 'completed';
+      else if (Date.now() - stableAt >= 2200) { trace('info', 'response.completed', 'Assistant response is stable and generation has stopped.', { totalMs: Date.now() - startedAt, responseLength: text.length }); return 'completed'; }
     } else { lastText = ''; stableAt = 0; }
     await sleep(350);
   }
+  trace('error', 'response.timeout', 'Assistant response did not reach a confirmed completed state.', { timeoutMs: Date.now() - startedAt, responseSeen });
   return 'uncertain';
 }
 async function startQueue() {
-  if (loop || running) return;
+  if (loop || running) { trace('debug', 'queue.start', 'Ignored duplicate start request because the queue is already running.'); return; }
+  trace('info', 'queue.start', 'Queue execution requested.', { itemCount: state.items.length, currentIndex: state.currentIndex, autoSend });
   if (state.conversationUrl && state.conversationUrl !== currentConversationUrl()) {
     state.status = 'blocked';
     state.message = 'This queue belongs to a different ChatGPT conversation. Return to that chat before resuming.';
@@ -427,9 +463,11 @@ async function startQueue() {
               ? 'ChatGPT may have received this prompt, but completion was not confirmed. Check the conversation before retrying.'
               : 'QueueIt could not confirm that ChatGPT accepted the prompt. Check the composer and try again.';
           }
+          trace(result === 'uncertain' ? 'error' : 'error', result === 'uncertain' ? 'delivery.uncertain' : 'delivery.failed', item.reason, { itemId: item.id, result });
           await persist();
           break;
         }
+        trace('info', 'queue.item-complete', 'Queued prompt completed.', { itemId: item.id, index: state.currentIndex });
         item.status = 'completed';
         state.currentIndex++;
         await persist();
@@ -443,6 +481,7 @@ async function startQueue() {
       if (running && state.currentIndex >= state.items.length) {
         state.status = 'completed';
         state.message = 'All queued prompts are complete.';
+        trace('info', 'queue.completed', 'All queued prompts completed.', { itemCount: state.items.length });
         await persist();
       }
     } finally {
@@ -472,6 +511,10 @@ export default defineContentScript({
       const context = await browser.runtime.sendMessage({ type: 'QUEUEIT_GET_TAB_CONTEXT' }) as { tabId?: number } | undefined;
       boundTabId = typeof context?.tabId === 'number' ? context.tabId : null;
       stateKey = `queueit.state.tab.${boundTabId ?? 'fallback'}`;
+      const traceKey = `queueit.trace.tab.${boundTabId ?? 'fallback'}`;
+      const traceData = await browser.storage.local.get(traceKey);
+      traceEntries = Array.isArray(traceData[traceKey]) ? (traceData[traceKey] as TraceEntry[]).slice(-TRACE_LIMIT) : [];
+      trace('info', 'lifecycle.initialized', 'QueueIt content script initialized.', { tabId: boundTabId, url: currentConversationUrl(), restoredTraceCount: traceEntries.length });
       const settingsData = await browser.storage.local.get(SETTINGS_KEY);
       const settings = settingsData[SETTINGS_KEY] as { theme?: 'auto' | 'light' | 'dark'; autoSend?: boolean } | undefined;
       themeMode = settings?.theme ?? 'auto';
@@ -513,6 +556,7 @@ export default defineContentScript({
     });
     browser.runtime.onMessage.addListener((message: { type?: string; id?: string; text?: string }) => {
       if (message?.type === 'QUEUEIT_GET_THEME') return Promise.resolve({ theme: detectChatGPTTheme() });
+      if (message?.type === 'QUEUEIT_GET_DIAGNOSTICS') return Promise.resolve({ trace: traceEntries.slice(-250), state: { status: state.status, message: state.message, itemCount: state.items.length, currentIndex: state.currentIndex } });
       if (message?.type?.startsWith('QUEUEIT_')) { handleCommand(message); return Promise.resolve({ ok: true }); }
       return undefined;
     });
