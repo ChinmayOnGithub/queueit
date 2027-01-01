@@ -157,12 +157,14 @@ function hasUnansweredUserTurn(): boolean {
   const turns = Array.from(document.querySelectorAll<HTMLElement>('[data-message-author-role="user"], [data-message-author-role="assistant"]'));
   let lastUserIndex = -1;
   for (let i = 0; i < turns.length; i++) {
-    if (turns[i].getAttribute('data-message-author-role') === 'user') lastUserIndex = i;
+    const turn = turns[i];
+    if (turn?.getAttribute('data-message-author-role') === 'user') lastUserIndex = i;
   }
   if (lastUserIndex < 0) return false;
   for (let i = lastUserIndex + 1; i < turns.length; i++) {
-    if (turns[i].getAttribute('data-message-author-role') === 'user') return true;
-    if (turns[i].getAttribute('data-message-author-role') === 'assistant' && normalizePrompt(turns[i].innerText || turns[i].textContent || '')) return false;
+    const turn = turns[i];
+    if (turn?.getAttribute('data-message-author-role') === 'user') return true;
+    if (turn?.getAttribute('data-message-author-role') === 'assistant' && normalizePrompt(turn.innerText || turn.textContent || '')) return false;
   }
   return true;
 }
@@ -628,7 +630,7 @@ async function processItem(item: QueueItem): Promise<'completed' | 'not-sent' | 
       trace('info', 'response.first-token', 'Assistant response for the acknowledged prompt appeared.', { itemId: item.id, userTurnText: expectedPrompt.slice(0, 160), responseLength: text.length });
     }
     const pageErrors = visibleChatGPTErrors();
-    if (pageErrors.length) { trace('error', 'response.chatgpt-error', 'A visible ChatGPT error or limit message appeared during response generation.', { errors: JSON.stringify(pageErrors), responseSeen, assistantTurnCount: messages.length }); return 'uncertain'; }
+    if (pageErrors.length) { trace('error', 'response.chatgpt-error', 'A visible ChatGPT error or limit message appeared during response generation.', { errors: JSON.stringify(pageErrors), responseSeen, assistantTurnCount: assistantMessages().length }); return 'uncertain'; }
     if (responseSeen && text && !isGenerating()) {
       if (text !== lastText) { lastText = text; stableAt = Date.now(); }
       else if (Date.now() - stableAt >= 2200) { trace('info', 'response.completed', 'Assistant response is stable and generation has stopped.', { totalMs: Date.now() - startedAt, responseLength: text.length }); return 'completed'; }
