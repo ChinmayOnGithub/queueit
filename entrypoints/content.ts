@@ -1,4 +1,4 @@
-import { acknowledgeQueueItem, canSubmitNextPrompt, classifySubmitObservation, firstUnfinishedIndex, isExactPromptMatch, normalizePrompt, shouldShowQueueAction } from '../lib/delivery-contract';
+import { acknowledgeQueueItem, canSubmitNextPrompt, classifySubmitObservation, firstUnfinishedIndex, isExactPromptMatch, normalizePrompt } from '../lib/delivery-contract';
 type ItemStatus = 'pending' | 'approval' | 'processing' | 'sending' | 'completed' | 'blocked';
 type QueueItem = { id: string; text: string; status: ItemStatus; reason?: string };
 type TraceLevel = 'debug' | 'info' | 'warn' | 'error';
@@ -955,6 +955,8 @@ async function startQueue() {
     } finally {
       running = false;
       loop = null;
+      syncNativeSendLock(queueOwnsComposer());
+      ensureComposerActions();
       renderCards();
       // A prompt can be added while the worker is in its final persistence await.
       // Its start request sees the old loop and returns, so drain any pending work
