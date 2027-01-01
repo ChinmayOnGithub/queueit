@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { classifySubmitObservation, hasMatchingNewUserTurn, isValidDeliveryTransition, normalizePrompt } from '../lib/delivery-contract';
 
 describe('delivery contract: prompt normalization', () => {
-  test('normalizes whitespace and non-breaking spaces', () => expect(normalizePrompt('  alpha\\u00a0\\n beta  ')).toBe('alpha beta'));
+  test('normalizes whitespace and non-breaking spaces', () => expect(normalizePrompt('  alpha\u00a0\n beta  ')).toBe('alpha beta'));
   test('rejects an empty normalized prompt', () => expect(hasMatchingNewUserTurn('  ', [], [])).toBe(false));
 });
 
@@ -12,7 +12,7 @@ describe('delivery contract: user-turn acknowledgement', () => {
   test('acknowledges a matching new user turn', () => expect(hasMatchingNewUserTurn('hello world', [], [{ identity: newNode, text: 'hello world' }])).toBe(true));
   test('does not acknowledge an old unchanged turn', () => expect(hasMatchingNewUserTurn('hello', [{ identity: oldNode, text: 'hello' }], [{ identity: oldNode, text: 'hello' }])).toBe(false));
   test('acknowledges a reused node when its text changes to the expected prompt', () => expect(hasMatchingNewUserTurn('new prompt', [{ identity: oldNode, text: 'old prompt' }], [{ identity: oldNode, text: 'new prompt' }])).toBe(true));
-  test('does not match a prompt that is only a substring across whitespace mismatch', () => expect(hasMatchingNewUserTurn('two words', [], [{ identity: newNode, text: 'two\\nwords' }])).toBe(true));
+  test('does not match a prompt that is only a substring across whitespace mismatch', () => expect(hasMatchingNewUserTurn('two words', [], [{ identity: newNode, text: 'two\nwords' }])).toBe(true));
   test('does not acknowledge a different user message', () => expect(hasMatchingNewUserTurn('expected', [], [{ identity: newNode, text: 'something else' }])).toBe(false));
   test('does not acknowledge assistant text', () => expect(hasMatchingNewUserTurn('expected', [], [])).toBe(false));
   test('does not acknowledge a stale matching turn with the same identity and text', () => expect(hasMatchingNewUserTurn('expected', [{ identity: oldNode, text: 'expected' }], [{ identity: oldNode, text: 'expected' }])).toBe(false));
