@@ -35,3 +35,18 @@ export function classifySubmitObservation(input: { clickDispatched: boolean; mat
   if (input.composerEmpty) return 'ambiguous';
   return 'rejected';
 }
+
+
+export type ReadinessSignals = {
+  generationActive: boolean;
+  busy: boolean;
+  unansweredUserTurn: boolean;
+  composerEmpty: boolean;
+  assistantResponsePresent: boolean;
+};
+
+/** A quiet DOM is not enough: every positive safety signal must agree. */
+export function canSubmitNextPrompt(signals: ReadinessSignals): boolean {
+  return !signals.generationActive && !signals.busy && !signals.unansweredUserTurn
+    && signals.composerEmpty && signals.assistantResponsePresent;
+}
