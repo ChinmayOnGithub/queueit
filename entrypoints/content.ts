@@ -380,17 +380,20 @@ function captureDraft(composer: HTMLElement) {
   const text = readComposer(composer);
   if (!text) return;
   setComposer(composer, '');
-  addPrompt(text);
+  const item = addPrompt(text);
   state.message = 'Prompt added to queue.';
+  trace('info', 'queue.prompt-captured', 'Prompt captured from the ChatGPT composer.', { itemId: item.id, promptLength: item.text.length, autoSend, conversation: state.conversationUrl ?? currentConversationUrl() });
   void persist();
   void startQueue();
 }
-function addPrompt(text: string) {
-  state.items.push({ id: crypto.randomUUID(), text, status: autoSend ? 'pending' : 'approval' });
+function addPrompt(text: string): QueueItem {
+  const item: QueueItem = { id: crypto.randomUUID(), text, status: autoSend ? 'pending' : 'approval' };
+  state.items.push(item);
   if (state.status === 'completed' || state.status === 'stopped') state.status = 'idle';
   state.currentIndex = state.items.findIndex(item => item.status !== 'completed');
   state.message = autoSend ? 'Prompt added. Queue will send it when ChatGPT is ready.' : 'Prompt added. Approval is required before sending.';
   void persist();
+  return item;
 }
 function approveItem(id: string) {
   const item = state.items.find(entry => entry.id === id);
@@ -437,6 +440,21 @@ function editItem(id: string, text: string) {
   void persist();
 }
 function currentConversationUrl() { return `${location.origin}${location.pathname}`; }
+function hasVisibleConversationTurns(): boolean {
+  return userMessages().length > 0 || assistantMessages().length > 0;
+}
+function isExpectedConversationActive(expectedUrl: string): boolean {
+  const current = currentConversationUrl();
+  if (current === expectedUrl) return true;
+  // ChatGPT temporary chats can briefly fall back to "/" while retaining the
+  // active conversation DOM. Accept this transient route only while its turns
+  // remain present; an empty new chat is never treated as the old conversation.
+  try {
+    const expected = new URL(expectedUrl);
+    const actual = new URL(current);
+    return expected.pathname.startsWith('/c/') && actual.pathname === '/' && hasVisibleConversationTurns();
+  } catch { return false; }
+}
 function pendingQueueItems(): QueueItem[] {
   return state.items.filter(item => item.status !== 'completed');
 }
@@ -512,6 +530,11 @@ function showConversationChangedPrompt(previousUrl: string, nextUrl: string) {
 function handleConversationRouteChange() {
   const nextUrl = currentConversationUrl();
   if (nextUrl === observedConversationUrl) return;
+  if (state.conversationUrl && isExpectedConversationActive(state.conversationUrl)) {
+    trace('debug', 'lifecycle.route-transient', 'Ignored a transient ChatGPT route change because the original conversation turns are still present.', { savedConversation: state.conversationUrl, observedUrl: observedConversationUrl, nextUrl, visibleUserTurns: userMessages().length, visibleAssistantTurns: assistantMessages().length });
+    observedConversationUrl = nextUrl;
+    return;
+  }
   const previousUrl = observedConversationUrl;
   observedConversationUrl = nextUrl;
   trace('debug', 'lifecycle.route-change', 'ChatGPT URL changed in this tab.', { previousUrl, nextUrl });
@@ -532,7 +555,7 @@ async function waitForReady(expectedUrl: string): Promise<boolean> {
   let stableResponseText = '';
   let stableSince = 0;
   for (let i = 0; i < 900; i++) {
-    if (!running || pauseRequested || stopRequested || currentConversationUrl() !== expectedUrl) return false;
+    if (!running || pauseRequested || stopRequested || !isExpectedConversationActive(expectedUrl)) return false;
     const composer = findComposer();
     const generating = isGenerating();
     const unanswered = hasUnansweredUserTurn();
@@ -558,7 +581,7 @@ async function processItem(item: QueueItem): Promise<'completed' | 'not-sent' | 
   const startedAt = Date.now();
   const expectedUrl = state.conversationUrl ?? currentConversationUrl();
   trace('info', 'delivery.prepare', 'Preparing queued prompt.', { itemId: item.id, prompt: normalizePrompt(item.text).slice(0, 240), promptLength: item.text.length, conversation: expectedUrl });
-  if (currentConversationUrl() !== expectedUrl) { trace('error', 'delivery.conversation', 'Conversation changed before submission.', { expectedUrl, actualUrl: currentConversationUrl() }); return 'not-sent'; }
+  if (!isExpectedConversationActive(expectedUrl)) { trace('error', 'delivery.conversation', 'Conversation changed before submission.', { expectedUrl, actualUrl: currentConversationUrl(), visibleUserTurns: userMessages().length, visibleAssistantTurns: assistantMessages().length }); return 'not-sent'; }
   const readyAt = Date.now();
   if (!(await waitForReady(expectedUrl))) { trace('warn', 'delivery.ready', 'Composer did not become ready before the wait ended.', { running, pauseRequested, stopRequested, composerFound: !!findComposer(), generating: isGenerating() }, Date.now() - readyAt); return 'not-sent'; }
   trace('debug', 'delivery.ready', 'Composer is ready.', { waitMs: Date.now() - readyAt });
@@ -615,7 +638,9 @@ async function processItem(item: QueueItem): Promise<'completed' | 'not-sent' | 
   let stableAt = 0;
   for (let i = 0; i < 1800; i++) {
     const currentUrl = currentConversationUrl();
-    if (currentUrl !== expectedUrl) {
+    if (currentUrl !== expectedUrl && isExpectedConversationActive(expectedUrl)) {
+      // Preserve the queue binding across ChatGPT's temporary-chat route fallback.
+    } else if (currentUrl !== expectedUrl) {
       if (expectedUrl.endsWith('/') && new URL(currentUrl).pathname.startsWith('/c/')) {
         state.conversationUrl = currentUrl;
         await persist();
@@ -643,13 +668,16 @@ async function processItem(item: QueueItem): Promise<'completed' | 'not-sent' | 
 async function startQueue() {
   if (loop || running) { trace('debug', 'queue.start', 'Ignored duplicate start request because the queue is already running.'); return; }
   trace('info', 'queue.start', 'Queue execution requested.', { itemCount: state.items.length, currentIndex: state.currentIndex, autoSend });
-  if (state.conversationUrl && state.conversationUrl !== currentConversationUrl()) {
+  if (state.conversationUrl && !isExpectedConversationActive(state.conversationUrl)) {
+    trace('error', 'queue.start-blocked-conversation', 'Queue start was blocked because the active conversation does not match the queue binding.', { expectedUrl: state.conversationUrl, actualUrl: currentConversationUrl(), visibleUserTurns: userMessages().length, visibleAssistantTurns: assistantMessages().length, itemCount: state.items.length, currentIndex: state.currentIndex });
     state.status = 'blocked';
     state.message = 'This queue belongs to a different ChatGPT conversation. Return to that chat before resuming.';
     await persist();
     return;
   }
   state.conversationUrl ??= currentConversationUrl();
+  if (state.currentIndex >= state.items.length || state.items[state.currentIndex]?.status === 'completed' || state.items[state.currentIndex]?.status === 'blocked') recalculateIndex();
+  trace('info', 'queue.worker-started', 'Queue worker accepted the start request.', { itemCount: state.items.length, currentIndex: state.currentIndex, currentItemId: state.items[state.currentIndex]?.id ?? null, currentItemStatus: state.items[state.currentIndex]?.status ?? null, conversation: state.conversationUrl });
   running = true;
   pauseRequested = false;
   stopRequested = false;
@@ -790,6 +818,11 @@ export default defineContentScript({
       }
       renderCards();
       ensureComposerActions();
+      const resumable = state.items.some(item => item.status === 'pending' || item.status === 'approval');
+      if (autoSend && resumable && state.status !== 'blocked' && isExpectedConversationActive(state.conversationUrl ?? currentConversationUrl())) {
+        trace('info', 'queue.restore-resume', 'Resuming pending queue items after content-script initialization.', { itemCount: state.items.length, currentIndex: state.currentIndex, conversation: state.conversationUrl ?? currentConversationUrl() });
+        void startQueue();
+      }
     })().catch(error => { const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error); trace('error', 'lifecycle.restore-failed', 'Could not restore QueueIt state.', { detail }); });
     browser.storage.onChanged.addListener((changes: Record<string, { newValue?: unknown }>, areaName: string) => {
       if (areaName === 'local' && changes[SETTINGS_KEY]) {
