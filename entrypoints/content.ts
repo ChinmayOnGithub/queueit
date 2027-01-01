@@ -35,6 +35,7 @@ let host: HTMLElement | null = null;
 let shadow: ShadowRoot | null = null;
 let cards: HTMLElement | null = null;
 let composerActions: HTMLElement | null = null;
+let composerActionsForComposer: HTMLElement | null = null;
 let observer: MutationObserver | null = null;
 let refreshTimer = 0;
 let hiddenStopButton: HTMLButtonElement | null = null;
@@ -340,22 +341,36 @@ function ensureComposerActions() {
   if (!initialized) return;
   const form = composerForm();
   const composer = findComposer();
-  if (!form || !composer) { composerActions?.remove(); composerActions = null; restoreNativeStop(); return; }
+  if (!form || !composer) { composerActions?.remove(); composerActions = null; composerActionsForComposer = null; restoreNativeStop(); return; }
   const generating = isGenerating();
   const typed = !!readComposer(composer);
-  if (!generating || !typed) { composerActions?.remove(); composerActions = null; restoreNativeStop(); return; }
-  if (!composerActions?.isConnected) {
+  if (!generating || !typed) { composerActions?.remove(); composerActions = null; composerActionsForComposer = null; restoreNativeStop(); return; }
+  if (!composerActions?.isConnected || composerActionsForComposer !== composer) {
+    composerActions?.remove();
     composerActions = document.createElement('div');
+    composerActionsForComposer = composer;
     composerActions.id = 'queueit-composer-actions';
     composerActions.innerHTML = '<button class="action-main" type="button">Queue</button><button class="action-send" type="button" title="Stop current response and send this prompt">Send now</button>';
     const main = composerActions.querySelector<HTMLButtonElement>('.action-main')!;
     const sendNow = composerActions.querySelector<HTMLButtonElement>('.action-send')!;
-    main.addEventListener('click', () => captureDraft(composer));
+    main.addEventListener('click', () => {
+      const activeComposer = findComposer();
+      if (!activeComposer) {
+        trace('error', 'queue.capture-composer-missing', 'Queue was clicked, but the active ChatGPT composer could not be found.');
+        return;
+      }
+      captureDraft(activeComposer);
+    });
     sendNow.addEventListener('click', () => {
-      const text = readComposer(composer);
+      const activeComposer = findComposer();
+      if (!activeComposer) {
+        trace('error', 'queue.send-now-composer-missing', 'Send now was clicked, but the active ChatGPT composer could not be found.');
+        return;
+      }
+      const text = readComposer(activeComposer);
       const stop = stopButton();
       if (!text || !stop) return;
-      setComposer(composer, '');
+      setComposer(activeComposer, '');
       stop.click();
       addPrompt(text);
       state.message = 'Stopping the current response. Your prompt is queued next.';
@@ -376,9 +391,21 @@ function ensureComposerActions() {
   composerActions.querySelector<HTMLButtonElement>('.action-send')!.disabled = !hasText || !stopButton();
 }
 function captureDraft(composer: HTMLElement) {
-  if (!initialized) return;
+  if (!initialized) {
+    trace('warn', 'queue.capture-not-initialized', 'Queue was clicked before QueueIt finished initializing.');
+    return;
+  }
+  const activeComposer = findComposer();
+  if (!composer.isConnected || composer !== activeComposer) {
+    trace('warn', 'queue.capture-stale-composer', 'The composer changed before the Queue click was handled; the current composer will be used.', { clickedComposerConnected: composer.isConnected, activeComposerFound: !!activeComposer });
+    if (!activeComposer) return;
+    composer = activeComposer;
+  }
   const text = readComposer(composer);
-  if (!text) return;
+  if (!text) {
+    trace('warn', 'queue.capture-empty', 'Queue was clicked, but the active composer contained no prompt text.', { composerConnected: composer.isConnected, composerTag: composer.tagName, composerRole: composer.getAttribute('role') });
+    return;
+  }
   setComposer(composer, '');
   const item = addPrompt(text);
   state.message = 'Prompt added to queue.';
