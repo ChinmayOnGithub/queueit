@@ -285,6 +285,17 @@ function assistantResponseForUser(userTurn: HTMLElement, previous: Map<HTMLEleme
   const changed = !!response && !!text && (!previous.has(response) || normalizePrompt(previous.get(response) ?? '') !== text);
   return { text, changed };
 }
+function waitForChatMutation(timeoutMs = 150): Promise<void> {
+  return new Promise(resolve => {
+    let settled = false;
+    const finish = () => { if (settled) return; settled = true; observer.disconnect(); clearTimeout(timer); resolve(); };
+    const observer = new MutationObserver(records => {
+      if (records.some(record => !(record.target instanceof Element ? record.target : record.target.parentElement)?.closest('#queueit-host'))) finish();
+    });
+    observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['aria-busy', 'aria-label', 'data-testid', 'data-test-id', 'data-is-streaming', 'data-streaming', 'data-message-status', 'disabled'] });
+    const timer = window.setTimeout(finish, timeoutMs);
+  });
+}
 function visibleChatGPTErrors(): Array<{ kind: string; text: string }> {
   const selectors = [
     '[role="alert"]', '[data-testid*="error" i]', '[data-testid*="toast" i]',
@@ -491,6 +502,8 @@ function captureDraft(composer: HTMLElement) {
   }
   setComposer(composer, '');
   const item = addPrompt(text);
+  syncNativeSendLock(true);
+  ensureComposerActions();
   state.message = 'Prompt added to queue.';
   trace('info', 'queue.prompt-captured', 'Prompt captured from the ChatGPT composer.', { itemId: item.id, promptLength: item.text.length, autoSend, conversation: state.conversationUrl ?? currentConversationUrl() });
   void persist();
@@ -666,7 +679,7 @@ function handleConversationRouteChange() {
 
 async function waitForReady(expectedUrl: string): Promise<boolean> {
   const startedAt = Date.now();
-  const quietWindowMs = 1800;
+  const quietWindowMs = 250;
   return await new Promise<boolean>(resolve => {
     let settled = false;
     let quietSince = Date.now();
@@ -838,9 +851,9 @@ async function processItem(item: QueueItem): Promise<'completed' | 'not-sent' | 
     if (pageErrors.length) { trace('error', 'response.chatgpt-error', 'A visible ChatGPT error or limit message appeared during response generation.', { errors: JSON.stringify(pageErrors), responseSeen, assistantTurnCount: assistantMessages().length }); return 'uncertain'; }
     if (responseSeen && text && !isGenerating() && !hasBusyGenerationIndicator()) {
       if (text !== lastText) { lastText = text; stableAt = Date.now(); }
-      else if (Date.now() - stableAt >= 2200) { trace('info', 'response.completed', 'The matching assistant response is stable and ChatGPT reports no active generation or busy state.', { totalMs: Date.now() - startedAt, responseLength: text.length, generationActive: isGenerating(), busy: hasBusyGenerationIndicator() }); state.inFlight = undefined; state.message = state.items.length ? 'Response complete. Preparing the next queued prompt.' : 'All queued prompts are complete.'; await persist(); return 'completed'; }
+      else if (Date.now() - stableAt >= 250) { trace('info', 'response.completed', 'The matching assistant response is stable and ChatGPT reports no active generation or busy state.', { totalMs: Date.now() - startedAt, responseLength: text.length, generationActive: isGenerating(), busy: hasBusyGenerationIndicator() }); state.inFlight = undefined; state.message = state.items.length ? 'Response complete. Preparing the next queued prompt.' : 'All queued prompts are complete.'; await persist(); return 'completed'; }
     } else { lastText = ''; stableAt = 0; }
-    await sleep(350);
+    await waitForChatMutation(150);
   }
   trace('error', 'response.timeout', 'Assistant response did not reach a confirmed completed state.', { timeoutMs: Date.now() - startedAt, responseSeen, generating: isGenerating(), busy: hasBusyGenerationIndicator(), userTurnConnected: !!submittedUserTurn?.isConnected, userTurnCount: userMessages().length, assistantTurnCount: assistantMessages().length, currentUserText: submittedUserTurn ? messageText(submittedUserTurn, 'user').slice(0, 180) : null, visiblePageErrors: JSON.stringify(visibleChatGPTErrors()), url: location.href });
   return 'uncertain';
