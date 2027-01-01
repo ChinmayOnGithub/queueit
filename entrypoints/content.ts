@@ -181,10 +181,6 @@ function hasBusyGenerationIndicator(): boolean {
     }
   }
   return false;
-}dth > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden') return true;
-    }
-  }
-  return false;
 }
 function findMatchingNewUserTurn(expected: string, previous: Map<HTMLElement, string>): HTMLElement | null {
   return userMessages().find(node => {
