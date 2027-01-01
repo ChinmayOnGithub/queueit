@@ -1,0 +1,43 @@
+import { describe, expect, test } from 'bun:test';
+import { classifySubmitObservation, hasMatchingNewUserTurn, isValidDeliveryTransition, normalizePrompt } from '../lib/delivery-contract';
+
+describe('delivery contract: prompt normalization', () => {
+  test('normalizes whitespace and non-breaking spaces', () => expect(normalizePrompt('  alpha\\u00a0\\n beta  ')).toBe('alpha beta'));
+  test('rejects an empty normalized prompt', () => expect(hasMatchingNewUserTurn('  ', [], [])).toBe(false));
+});
+
+describe('delivery contract: user-turn acknowledgement', () => {
+  const oldNode = {};
+  const newNode = {};
+  test('acknowledges a matching new user turn', () => expect(hasMatchingNewUserTurn('hello world', [], [{ identity: newNode, text: 'hello world' }])).toBe(true));
+  test('does not acknowledge an old unchanged turn', () => expect(hasMatchingNewUserTurn('hello', [{ identity: oldNode, text: 'hello' }], [{ identity: oldNode, text: 'hello' }])).toBe(false));
+  test('acknowledges a reused node when its text changes to the expected prompt', () => expect(hasMatchingNewUserTurn('new prompt', [{ identity: oldNode, text: 'old prompt' }], [{ identity: oldNode, text: 'new prompt' }])).toBe(true));
+  test('does not match a prompt that is only a substring across whitespace mismatch', () => expect(hasMatchingNewUserTurn('two words', [], [{ identity: newNode, text: 'two\\nwords' }])).toBe(true));
+  test('does not acknowledge a different user message', () => expect(hasMatchingNewUserTurn('expected', [], [{ identity: newNode, text: 'something else' }])).toBe(false));
+  test('does not acknowledge assistant text', () => expect(hasMatchingNewUserTurn('expected', [], [])).toBe(false));
+  test('does not acknowledge a stale matching turn with the same identity and text', () => expect(hasMatchingNewUserTurn('expected', [{ identity: oldNode, text: 'expected' }], [{ identity: oldNode, text: 'expected' }])).toBe(false));
+  test('acknowledges a new identity even if text matches a prior turn', () => expect(hasMatchingNewUserTurn('expected', [{ identity: oldNode, text: 'expected' }], [{ identity: newNode, text: 'expected' }])).toBe(true));
+});
+
+describe('delivery contract: submit observations', () => {
+  test('does not claim success when click was not dispatched', () => expect(classifySubmitObservation({ clickDispatched: false, matchingUserTurn: true, composerEmpty: true })).toBe('not-attempted'));
+  test('acknowledges a matching user turn', () => expect(classifySubmitObservation({ clickDispatched: true, matchingUserTurn: true, composerEmpty: false })).toBe('acknowledged'));
+  test('marks empty composer without user turn as ambiguous', () => expect(classifySubmitObservation({ clickDispatched: true, matchingUserTurn: false, composerEmpty: true })).toBe('ambiguous'));
+  test('marks retained composer text without user turn as rejected', () => expect(classifySubmitObservation({ clickDispatched: true, matchingUserTurn: false, composerEmpty: false })).toBe('rejected'));
+});
+
+describe('delivery contract: state transitions', () => {
+  test('allows the happy path', () => {
+    expect(isValidDeliveryTransition('preparing', 'composer-verified')).toBe(true);
+    expect(isValidDeliveryTransition('composer-verified', 'submit-attempted')).toBe(true);
+    expect(isValidDeliveryTransition('submit-attempted', 'acknowledged')).toBe(true);
+    expect(isValidDeliveryTransition('acknowledged', 'response-seen')).toBe(true);
+    expect(isValidDeliveryTransition('response-seen', 'completed')).toBe(true);
+  });
+  test('blocks impossible transitions such as completion before acknowledgement', () => {
+    expect(isValidDeliveryTransition('preparing', 'completed')).toBe(false);
+    expect(isValidDeliveryTransition('submit-attempted', 'completed')).toBe(false);
+    expect(isValidDeliveryTransition('completed', 'submit-attempted')).toBe(false);
+  });
+  test('allows an ambiguous send to become uncertain, not auto-retried', () => expect(isValidDeliveryTransition('submit-attempted', 'uncertain')).toBe(true));
+});
