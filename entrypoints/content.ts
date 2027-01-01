@@ -33,8 +33,6 @@ let stopRequested = false;
 let loop: Promise<void> | null = null;
 const readinessWaiters = new Set<() => void>();
 function wakeReadinessWaiters() { for (const wake of readinessWaiters) wake(); }
-const readinessWaiters = new Set<() => void>();
-function wakeReadinessWaiters() { for (const wake of readinessWaiters) wake(); }
 let host: HTMLElement | null = null;
 let shadow: ShadowRoot | null = null;
 let cards: HTMLElement | null = null;
