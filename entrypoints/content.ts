@@ -244,7 +244,6 @@ function renderCards() {
   if (!host?.isConnected) ensureHost();
   if (!cards) return;
   const visible = state.items.filter(item => item.status !== 'completed');
-  const latestTrace = traceEntries.at(-1);
   cards.innerHTML = visible.map(item => {
     const index = state.items.indexOf(item);
     const current = item.status === 'sending' || index === state.currentIndex;
@@ -255,12 +254,6 @@ function renderCards() {
     </section>`;
   }).join('');
   cards.querySelectorAll<HTMLElement>('.queue-card').forEach(card => {
-    if (card.dataset.diagnostics === 'true') {
-      card.querySelector('.card-head')?.addEventListener('click', () => {
-        card.dataset.expanded = card.dataset.expanded === 'true' ? 'false' : 'true';
-      });
-      return;
-    }
     const item = state.items.find(entry => entry.id === card.dataset.id);
     if (!item) return;
     card.querySelector('.card-head')?.addEventListener('click', () => {
