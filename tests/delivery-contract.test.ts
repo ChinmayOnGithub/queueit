@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { canSubmitNextPrompt, classifySubmitObservation, hasMatchingNewUserTurn, isValidDeliveryTransition, normalizePrompt } from '../lib/delivery-contract';
+import { canSubmitNextPrompt, classifySubmitObservation, firstUnfinishedIndex, hasMatchingNewUserTurn, isValidDeliveryTransition, normalizePrompt } from '../lib/delivery-contract';
 
 describe('delivery contract: prompt normalization', () => {
   test('normalizes whitespace and non-breaking spaces', () => expect(normalizePrompt('  alpha\u00a0\n beta  ')).toBe('alpha beta'));
@@ -50,4 +50,12 @@ describe('delivery readiness gate', () => {
   test('blocks while a busy/streaming marker is present', () => expect(canSubmitNextPrompt({ ...ready, busy: true })).toBe(false));
   test('blocks when the latest user turn has no assistant response', () => expect(canSubmitNextPrompt({ ...ready, unansweredUserTurn: true, assistantResponsePresent: false })).toBe(false));
   test('blocks when the composer is not empty', () => expect(canSubmitNextPrompt({ ...ready, composerEmpty: false })).toBe(false));
+});
+
+
+describe('queue lifecycle: strict FIFO', () => {
+  test('selects the first unfinished item', () => expect(firstUnfinishedIndex(['completed', 'pending', 'pending'])).toBe(1));
+  test('does not skip a blocked item to run a later pending item', () => expect(firstUnfinishedIndex(['completed', 'blocked', 'pending'])).toBe(1));
+  test('returns the queue length when every item is complete', () => expect(firstUnfinishedIndex(['completed', 'completed'])).toBe(2));
+  test('handles an empty queue', () => expect(firstUnfinishedIndex([])).toBe(0));
 });
