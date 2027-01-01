@@ -1,4 +1,4 @@
-import { canSubmitNextPrompt, classifySubmitObservation, normalizePrompt } from '../lib/delivery-contract';
+import { canSubmitNextPrompt, classifySubmitObservation, firstUnfinishedIndex, normalizePrompt } from '../lib/delivery-contract';
 type ItemStatus = 'pending' | 'approval' | 'sending' | 'completed' | 'blocked';
 type QueueItem = { id: string; text: string; status: ItemStatus; reason?: string };
 type TraceLevel = 'debug' | 'info' | 'warn' | 'error';
@@ -461,8 +461,9 @@ function retryItem(id: string) {
 }
 function recalculateIndex() {
   const activeIndex = state.items.findIndex(item => item.status === 'sending');
-  state.currentIndex = activeIndex >= 0 ? activeIndex : state.items.findIndex(item => item.status !== 'completed' && item.status !== 'blocked');
-  if (state.currentIndex < 0) state.currentIndex = state.items.length;
+  // Keep strict FIFO. A blocked item is still unfinished and must be resolved
+  // before any later prompt can run; never jump over it during retry/reorder.
+  state.currentIndex = activeIndex >= 0 ? activeIndex : firstUnfinishedIndex(state.items.map(item => item.status));
 }
 function deleteItem(id: string) {
   const index = state.items.findIndex(item => item.id === id);
@@ -751,9 +752,9 @@ async function processItem(item: QueueItem): Promise<'completed' | 'not-sent' | 
     }
     const pageErrors = visibleChatGPTErrors();
     if (pageErrors.length) { trace('error', 'response.chatgpt-error', 'A visible ChatGPT error or limit message appeared during response generation.', { errors: JSON.stringify(pageErrors), responseSeen, assistantTurnCount: assistantMessages().length }); return 'uncertain'; }
-    if (responseSeen && text && !isGenerating()) {
+    if (responseSeen && text && !isGenerating() && !hasBusyGenerationIndicator()) {
       if (text !== lastText) { lastText = text; stableAt = Date.now(); }
-      else if (Date.now() - stableAt >= 2200) { trace('info', 'response.completed', 'Assistant response is stable and generation has stopped.', { totalMs: Date.now() - startedAt, responseLength: text.length }); return 'completed'; }
+      else if (Date.now() - stableAt >= 2200) { trace('info', 'response.completed', 'The matching assistant response is stable and ChatGPT reports no active generation or busy state.', { totalMs: Date.now() - startedAt, responseLength: text.length, generationActive: isGenerating(), busy: hasBusyGenerationIndicator() }); return 'completed'; }
     } else { lastText = ''; stableAt = 0; }
     await sleep(350);
   }
