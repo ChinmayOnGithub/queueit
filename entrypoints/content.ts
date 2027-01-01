@@ -106,7 +106,7 @@ function isActionButtonVisible(button: HTMLButtonElement): boolean {
 function stopButton(): HTMLButtonElement | null {
   const form = composerForm();
   const selectors = ['button[data-testid="stop-button"]', 'button[data-testid*="stop" i]', 'button[aria-label*="stop" i]', 'button[title*="stop" i]'];
-  const roots: ParentNode[] = [form, document].filter((root): root is ParentNode => !!root);
+  const roots: ParentNode[] = form ? [form, document] : [document];
   for (const root of roots) {
     for (const selector of selectors) {
       const candidate = Array.from(root.querySelectorAll<HTMLButtonElement>(selector))
