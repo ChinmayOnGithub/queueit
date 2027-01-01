@@ -72,7 +72,7 @@ function render() {
     <div class="qi">
       <div class="top"><div class="mark">Q</div><div><div class="brand">QueueIt</div><div class="sub">Prompt queue</div></div><div class="spacer"></div><button class="close" data-act="hide" title="Close">×</button></div>
       <div class="body">
-        <div class="status"><span class="dot ${state.status === 'running' ? 'live' : ''}"></span><b>${statusLabel()}</b><span>·</span><span>${done} of ${count} complete</span></div>
+        <div class="status"><span class="dot ${state.status === 'running' ? 'live' : ''}"></span><b>${statusLabel()}</b><span>·</span><span>${done} of ${count} complete</span></div><div class="sub" data-page-status>Checking ChatGPT…</div>
         <textarea id="qi-draft" placeholder="Add a follow-up prompt…"></textarea>
         <div class="actions"><button class="primary" data-act="add">Add to queue</button><span class="sub">Tip: press Tab in ChatGPT's composer while it is responding.</span></div>
         <div class="listhead"><span>Up next</span><span class="sub">${count} prompts</span></div>
