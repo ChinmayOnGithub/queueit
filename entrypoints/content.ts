@@ -1,6 +1,6 @@
 type ItemStatus = 'pending' | 'sending' | 'completed' | 'blocked';
 type QueueItem = { id: string; text: string; status: ItemStatus };
-type QueueState = { status: 'idle' | 'running' | 'paused' | 'stopped' | 'completed' | 'blocked'; items: QueueItem[]; currentIndex: number; message?: string; updatedAt: number };
+type QueueState = { status: 'idle' | 'running' | 'paused' | 'stopped' | 'completed' | 'blocked'; items: QueueItem[]; currentIndex: number; message?: string; updatedAt: number; conversationUrl?: string };
 const SETTINGS_KEY = 'queueit.settings';
 let stateKey = 'queueit.state.unbound';
 let themeMode: 'auto' | 'light' | 'dark' = 'auto';
@@ -125,7 +125,7 @@ function ensureHost() {
     .edit-actions{display:flex;justify-content:flex-end;gap:12px;padding-top:6px}
     .edit-actions .save{font-weight:650;color:inherit}
     .queue-card[data-current=true] .number{background:#e8f5ec;color:#00a240}
-    [data-theme=dark] .queue-card{background:#212121;color:#fff;border-color:#414141}[data-theme=dark] .number{background:#414141;color:#fff}[data-theme=dark] .state,[data-theme=dark] .card-actions button{color:#cdcdcd}[data-theme=dark] .expanded{border-color:#414141}[data-theme=dark] .edit-box textarea{border-color:#555}[data-theme=dark] .queue-card[data-current=true] .number{background:#153b25;color:#72d99a}
+    :host([data-theme=dark]) .queue-card{background:#212121;color:#fff;border-color:#414141}:host([data-theme=dark]) .number{background:#414141;color:#fff}:host([data-theme=dark]) .state,[data-theme=dark] .card-actions button{color:#cdcdcd}:host([data-theme=dark]) .expanded{border-color:#414141}:host([data-theme=dark]) .edit-box textarea{border-color:#555}:host([data-theme=dark]) .queue-card[data-current=true] .number{background:#153b25;color:#72d99a}
     @media(max-width:520px){.queue-cards{right:8px;bottom:8px}.queue-card{width:min(320px,calc(100vw - 16px))}}
   `;
   syncTheme();
@@ -276,9 +276,10 @@ function editItem(id: string, text: string) {
   if (item.status === 'blocked') { item.status = 'pending'; if (state.status === 'blocked') state.status = 'paused'; }
   void persist();
 }
-async function waitForReady(): Promise<boolean> {
+function currentConversationUrl() { return `${location.origin}${location.pathname}`; }
+async function waitForReady(expectedUrl: string): Promise<boolean> {
   for (let i = 0; i < 900; i++) {
-    if (!running || pauseRequested || stopRequested) return false;
+    if (!running || pauseRequested || stopRequested || currentConversationUrl() !== expectedUrl) return false;
     const composer = findComposer();
     if (composer && !isGenerating() && !readComposer(composer)) return true;
     await sleep(350);
@@ -286,7 +287,8 @@ async function waitForReady(): Promise<boolean> {
   return false;
 }
 async function processItem(item: QueueItem): Promise<'completed' | 'not-sent' | 'uncertain'> {
-  if (!(await waitForReady())) return 'not-sent';
+  const expectedUrl = state.conversationUrl ?? currentConversationUrl();
+  if (currentConversationUrl() !== expectedUrl || !(await waitForReady(expectedUrl))) return 'not-sent';
   const composer = findComposer();
   const send = sendButton();
   if (!composer || !send || send.disabled || readComposer(composer)) return 'not-sent';
@@ -315,6 +317,13 @@ async function processItem(item: QueueItem): Promise<'completed' | 'not-sent' | 
   let lastText = '';
   let stableAt = 0;
   for (let i = 0; i < 1800; i++) {
+    const currentUrl = currentConversationUrl();
+    if (currentUrl !== expectedUrl) {
+      if (expectedUrl.endsWith('/') && new URL(currentUrl).pathname.startsWith('/c/')) {
+        state.conversationUrl = currentUrl;
+        await persist();
+      } else return 'uncertain';
+    }
     const messages = assistantMessages();
     const last = messages.at(-1);
     const text = last?.innerText?.trim() ?? '';
@@ -329,6 +338,13 @@ async function processItem(item: QueueItem): Promise<'completed' | 'not-sent' | 
 }
 async function startQueue() {
   if (loop || running) return;
+  if (state.conversationUrl && state.conversationUrl !== currentConversationUrl()) {
+    state.status = 'blocked';
+    state.message = 'This queue belongs to a different ChatGPT conversation. Return to that chat before resuming.';
+    await persist();
+    return;
+  }
+  state.conversationUrl ??= currentConversationUrl();
   running = true;
   pauseRequested = false;
   stopRequested = false;
