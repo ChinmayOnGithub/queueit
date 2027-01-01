@@ -249,6 +249,7 @@ function editItem(id: string, text: string) {
   const item = state.items.find(entry => entry.id === id);
   if (!item || item.status === 'sending' || !text.trim()) return;
   item.text = text.trim();
+  if (item.status === 'blocked') { item.status = 'pending'; if (state.status === 'blocked') state.status = 'paused'; }
   void persist();
 }
 async function waitForReady(): Promise<boolean> {
@@ -294,7 +295,6 @@ async function processItem(item: QueueItem): Promise<'completed' | 'not-sent' | 
     const last = messages.at(-1);
     const text = last?.innerText?.trim() ?? '';
     if (messages.length > oldAssistants && text) responseSeen = true;
-    if (isGenerating()) responseSeen = true;
     if (responseSeen && text && !isGenerating()) {
       if (text !== lastText) { lastText = text; stableAt = Date.now(); }
       else if (Date.now() - stableAt >= 2200) return 'completed';
@@ -407,7 +407,7 @@ export default defineContentScript({
       if (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
       if (event.key !== 'Tab' && event.key !== 'Enter') return;
       const composer = findComposer();
-      if (!composer || event.target !== composer || !isGenerating()) return;
+      if (!composer || !(event.target instanceof Node) || !composer.contains(event.target) || !isGenerating()) return;
       const text = readComposer(composer);
       if (!text) return;
       event.preventDefault();
