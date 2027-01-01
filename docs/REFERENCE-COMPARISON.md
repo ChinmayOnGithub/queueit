@@ -62,3 +62,24 @@ A further review found two lifecycle hazards in QueueIt:
 - A prompt remained in the pending list until its assistant response completed. This conflated "pending" with "accepted and processing". QueueIt now removes the exact item from the pending FIFO list as soon as its matching new user turn is acknowledged, stores it as a separate in-flight record, and does not send the next pending item until that exact assistant response completes. If the tab reloads or response completion becomes uncertain, the in-flight prompt is restored at the head as blocked so it cannot be lost or silently duplicated.
 
 The new contract tests cover composer action visibility and exact-ID acknowledgement/removal. This is still DOM integration that must be smoke-tested against the live ChatGPT UI; unit tests cannot guarantee every provider markup variation.
+
+
+## External implementation research
+
+Reviewed on 2027-01-01:
+
+- [LaNguAx/ChatGPT-Message-Queue-Extension](https://github.com/LaNguAx/ChatGPT-Message-Queue-Extension): separates the content entry point, DOM detector, sender, queue state machine, storage and panel. Its documented design uses a MutationObserver for generation changes and explicit retry/skip/stop handling.
+- [vitae0/queuegpt](https://github.com/vitae0/queuegpt): documents a site adapter isolated from a non-reentrant queue manager. It waits for generation to start before treating a prompt as sent, then waits for stable completion before advancing. Its README calls out ChatGPT DOM selectors as a fragile integration boundary.
+- [PaulSec/prompt-queue-extension](https://github.com/PaulSec/prompt-queue-extension): uses a DOM observer around the Stop streaming control and keeps queue items visible with explicit error recovery.
+- [Chrome extension content-script guidance](https://github.com/GoogleChrome/modern-web-guidance/blob/main/skills/chrome-extensions/references/extensions/content-scripts.md): supports using content scripts for DOM observation, event-driven updates, and message passing; it also recommends careful DOM work and cleanup.
+- [Lexical editor documentation](https://lexical.dev/docs/intro): explains that rich editors maintain an internal editor model alongside the DOM. This reinforces why QueueIt must verify editor acceptance and the resulting user turn rather than assuming a DOM text write or click succeeded.
+
+### Architecture decision
+
+QueueIt should keep three concepts separate:
+
+1. **Pending FIFO** — prompts not yet accepted by ChatGPT. Only the head item may be attempted.
+2. **In-flight prompt** — at most one prompt that ChatGPT has accepted and is currently answering. It is removed from the pending FIFO at acknowledgement, but its ID and text remain persisted until its matching assistant response completes.
+3. **Provider state** — a ChatGPT-specific adapter that observes composer input, Stop/Send controls, busy state, user-turn acknowledgement and assistant response completion. Queue policy must not depend on stale DOM nodes or QueueIt's own injected controls.
+
+A prompt is never removed before a matching user turn is observed. An in-flight prompt is restored as blocked at the head if a reload or uncertain completion interrupts the worker. This protects both FIFO order and against silent duplicate sends.
