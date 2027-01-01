@@ -469,7 +469,7 @@ async function startQueue() {
               ? 'ChatGPT may have received this prompt, but completion was not confirmed. Check the conversation before retrying.'
               : 'QueueIt could not confirm that ChatGPT accepted the prompt. Check the composer and try again.';
           }
-          trace(result === 'uncertain' ? 'error' : 'error', result === 'uncertain' ? 'delivery.uncertain' : 'delivery.failed', item.reason, { itemId: item.id, result });
+          trace('error', result === 'uncertain' ? 'delivery.uncertain' : 'delivery.failed', item.reason ?? 'Delivery failed without a detailed reason.', { itemId: item.id, result });
           await persist();
           break;
         }
