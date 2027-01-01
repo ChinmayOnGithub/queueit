@@ -178,7 +178,7 @@ export default defineContentScript({
     document.addEventListener('keydown',event=>{
       if(event.key!=='Tab'||event.shiftKey||event.ctrlKey||event.altKey||event.metaKey)return;
       const target=event.target as HTMLElement|null;
-      if(!target||!target.matches('#prompt-textarea,[data-testid="prompt-textarea"],[contenteditable="true"]'))return;
+      if(!target||!target.matches('#prompt-textarea,[data-testid="prompt-textarea"],form [contenteditable="true"][role="textbox"],form textarea'))return;
       if(!isGenerating())return;
       const text=readComposer(target).trim();if(!text)return;
       event.preventDefault();event.stopPropagation();addPrompt(text);writeComposer(target,'');
