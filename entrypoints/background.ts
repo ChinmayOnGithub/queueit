@@ -5,4 +5,8 @@ export default defineBackground(() => {
     }
     return undefined;
   });
+
+  browser.tabs.onRemoved.addListener(tabId => {
+    void browser.storage.local.remove(`queueit.state.tab.${tabId}`);
+  });
 });
