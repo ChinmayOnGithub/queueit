@@ -9,21 +9,30 @@ export default function App() {
   const [settings, setSettings] = useState<Settings>(defaults);
   const [site, setSite] = useState('Open a ChatGPT tab to use QueueIt.');
   const [saved, setSaved] = useState(false);
+  const [pageTheme, setPageTheme] = useState<'light' | 'dark'>('light');
 
   useEffect(() => {
     void browser.storage.local.get(KEY).then(data => {
       const value = data[KEY] as Partial<Settings> | undefined;
       setSettings({ theme: value?.theme === 'light' || value?.theme === 'dark' ? value.theme : 'auto' });
     });
-    void browser.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
+    void browser.tabs.query({ active: true, currentWindow: true }).then(async ([tab]) => {
       const url = tab?.url ?? '';
       if (url.startsWith('https://chatgpt.com/') || url.startsWith('https://chat.openai.com/')) {
         setSite('QueueIt is active in this ChatGPT tab.');
+        try {
+          const result = await browser.tabs.sendMessage(tab.id!, { type: 'QUEUEIT_GET_THEME' }) as { theme?: 'light' | 'dark' };
+          if (result?.theme) setPageTheme(result.theme);
+        } catch { /* The page may need a reload after installing QueueIt. */ }
       } else {
         setSite('Open ChatGPT in a tab to start queuing prompts.');
       }
     });
   }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = settings.theme === 'auto' ? pageTheme : settings.theme;
+  }, [settings.theme, pageTheme]);
 
   async function updateTheme(theme: ThemeMode) {
     const next = { ...settings, theme };
