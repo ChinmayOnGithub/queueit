@@ -152,7 +152,10 @@ function sendButton(): HTMLButtonElement | null {
   return chosen ? chosen.element as HTMLButtonElement : null;
 }
 function isGenerating(): boolean {
-  // ChatGPT can move the Stop control outside the composer form during afunction hasUnansweredUserTurn(): boolean {
+  // The provider's Stop control is the primary live-generation signal.
+  return !!stopButton();
+}
+function hasUnansweredUserTurn(): boolean {
   const turns = Array.from(document.querySelectorAll<HTMLElement>('[data-message-author-role="user"], [data-message-author-role="assistant"]'));
   const lastUserIndex = turns.map(turn => turn.getAttribute('data-message-author-role')).lastIndexOf('user');
   if (lastUserIndex < 0) return false;
