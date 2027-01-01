@@ -490,6 +490,12 @@ async function startQueue() {
         trace('info', 'queue.completed', 'All queued prompts completed.', { itemCount: state.items.length });
         await persist();
       }
+    } catch (error) {
+      const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+      trace('error', 'queue.unhandled-failure', 'Queue execution threw an unexpected error.', { detail });
+      state.status = 'blocked';
+      state.message = `Queue stopped after an internal error: ${detail}`;
+      await persist();
     } finally {
       running = false;
       loop = null;
@@ -547,7 +553,7 @@ export default defineContentScript({
       initialized = true;
       renderCards();
       ensureComposerActions();
-    })().catch(error => console.error('[QueueIt] Could not restore queue state', error));
+    })().catch(error => { const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error); trace('error', 'lifecycle.restore-failed', 'Could not restore QueueIt state.', { detail }); });
     browser.storage.onChanged.addListener((changes: Record<string, { newValue?: unknown }>, areaName: string) => {
       if (areaName === 'local' && changes[SETTINGS_KEY]) {
         const settings = changes[SETTINGS_KEY].newValue as { theme?: 'auto' | 'light' | 'dark'; autoSend?: boolean } | undefined;
@@ -560,6 +566,8 @@ export default defineContentScript({
         }
       }
     });
+    window.addEventListener('error', event => trace('error', 'runtime.window-error', event.message || 'Uncaught page error observed.', { filename: event.filename, line: event.lineno, column: event.colno }));
+    window.addEventListener('unhandledrejection', event => trace('error', 'runtime.unhandled-rejection', 'Unhandled promise rejection observed.', { reason: event.reason instanceof Error ? `${event.reason.name}: ${event.reason.message}` : String(event.reason) }));
     browser.runtime.onMessage.addListener((message: { type?: string; id?: string; text?: string }) => {
       if (message?.type === 'QUEUEIT_GET_THEME') return Promise.resolve({ theme: detectChatGPTTheme() });
       if (message?.type === 'QUEUEIT_GET_DIAGNOSTICS') return Promise.resolve({ trace: traceEntries.slice(-250), state: { status: state.status, message: state.message, itemCount: state.items.length, currentIndex: state.currentIndex } });
