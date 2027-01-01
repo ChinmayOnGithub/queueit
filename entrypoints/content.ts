@@ -98,7 +98,8 @@ function findButton(root: ParentNode | null, selectors: string[], terms: string[
 }
 function stopButton(): HTMLButtonElement | null {
   const form = composerForm();
-  return findButton(form, ['button[data-testid="stop-button"]', 'button[data-testid*="stop" i]', 'button[aria-label*="stop" i]'], ['stop']);
+  return findButton(form, ['button[data-testid="stop-button"]', 'button[data-testid*="stop" i]', 'button[aria-label*="stop" i]'], ['stop'])
+    ?? findButton(document, ['button[data-testid="stop-button"]', 'button[data-testid*="stop" i]', 'button[aria-label*="stop" i]', 'button[title*="stop" i]'], ['stop']);
 }
 function buttonLabel(button: HTMLButtonElement): string {
   return [button.getAttribute('aria-label'), button.getAttribute('title'), button.dataset.testid, button.innerText, button.textContent].filter(Boolean).join(' ').replace(/\\s+/g, ' ').trim().toLowerCase();
@@ -148,9 +149,41 @@ function sendButton(): HTMLButtonElement | null {
   return chosen ? chosen.element as HTMLButtonElement : null;
 }
 function isGenerating(): boolean {
-  // The native Stop button may be visually hidden while QueueIt's split control is shown.
-  // Its presence in the composer form is still valid generation evidence.
+  // ChatGPT can move the Stop control outside the composer form during a turn.
+  // Check the full page as well as the form so an active response is never mistaken for idle.
   return !!stopButton();
+}
+function hasUnansweredUserTurn(): boolean {
+  const turns = Array.from(document.querySelectorAll<HTMLElement>('[data-message-author-role="user"], [data-message-author-role="assistant"]'));
+  let lastUserIndex = -1;
+  for (let i = 0; i < turns.length; i++) {
+    if (turns[i].getAttribute('data-message-author-role') === 'user') lastUserIndex = i;
+  }
+  if (lastUserIndex < 0) return false;
+  for (let i = lastUserIndex + 1; i < turns.length; i++) {
+    if (turns[i].getAttribute('data-message-author-role') === 'user') return true;
+    if (turns[i].getAttribute('data-message-author-role') === 'assistant' && normalizePrompt(turns[i].innerText || turns[i].textContent || '')) return false;
+  }
+  return true;
+}
+function findMatchingNewUserTurn(expected: string, previous: Map<HTMLElement, string>): HTMLElement | null {
+  return userMessages().find(node => {
+    const text = normalizePrompt(node.innerText || node.textContent || '');
+    return text.includes(normalizePrompt(expected)) && (!previous.has(node) || normalizePrompt(previous.get(node) ?? '') !== text);
+  }) ?? null;
+}
+function assistantResponseForUser(userTurn: HTMLElement, previous: Map<HTMLElement, string>): { text: string; changed: boolean } {
+  const turns = Array.from(document.querySelectorAll<HTMLElement>('[data-message-author-role="user"], [data-message-author-role="assistant"]'));
+  const userIndex = turns.indexOf(userTurn);
+  if (userIndex < 0) return { text: '', changed: false };
+  const following = turns.slice(userIndex + 1);
+  const nextUserIndex = following.findIndex(node => node.getAttribute('data-message-author-role') === 'user');
+  const responseTurns = (nextUserIndex < 0 ? following : following.slice(0, nextUserIndex))
+    .filter(node => node.getAttribute('data-message-author-role') === 'assistant');
+  const response = responseTurns.at(-1);
+  const text = normalizePrompt(response?.innerText || response?.textContent || '');
+  const changed = !!response && !!text && (!previous.has(response) || normalizePrompt(previous.get(response) ?? '') !== text);
+  return { text, changed };
 }
 function assistantMessages(): HTMLElement[] {
   return Array.from(document.querySelectorAll<HTMLElement>('[data-message-author-role="assistant"]'));
@@ -497,7 +530,7 @@ async function waitForReady(expectedUrl: string): Promise<boolean> {
   for (let i = 0; i < 900; i++) {
     if (!running || pauseRequested || stopRequested || currentConversationUrl() !== expectedUrl) return false;
     const composer = findComposer();
-    if (composer && !isGenerating() && !readComposer(composer)) return true;
+    if (composer && !isGenerating() && !hasUnansweredUserTurn() && !readComposer(composer)) return true;
     await sleep(350);
   }
   return false;
@@ -538,16 +571,13 @@ async function processItem(item: QueueItem): Promise<'completed' | 'not-sent' | 
   trace('info', 'delivery.submit-attempt', 'Dispatching click on ChatGPT send control.', { buttonTestId: updated.dataset.testid ?? null, buttonLabel: updated.getAttribute('aria-label'), buttonTitle: updated.title, buttonType: updated.type, disabled: updated.disabled, associatedWithComposerForm: updated.closest('form') === composer.closest('form'), promptLength: item.text.length });
   updated.click();
   const submitAt = Date.now();
-  let submitted = false;
+  let submittedUserTurn: HTMLElement | null = null;
   for (let i = 0; i < 80; i++) {
-    const userList = userMessages();
-    submitted = hasMatchingNewUserTurn(expectedPrompt,
-      Array.from(oldUserText, ([identity, text]) => ({ identity, text })),
-      userList.map(node => ({ identity: node, text: node.innerText || node.textContent || '' }))
-    );
-    if (submitted) break;
+    submittedUserTurn = findMatchingNewUserTurn(expectedPrompt, oldUserText);
+    if (submittedUserTurn) break;
     await sleep(250);
   }
+  const submitted = !!submittedUserTurn;
   if (!submitted) {
     const composerAfter = findComposer();
     const remainingText = composerAfter ? readComposer(composerAfter) : '<composer-missing>';
@@ -572,19 +602,13 @@ async function processItem(item: QueueItem): Promise<'completed' | 'not-sent' | 
         await persist();
       } else { trace('error', 'response.navigation', 'Conversation changed while waiting for the response.', { expectedUrl, actualUrl: currentUrl }); return 'uncertain'; }
     }
-    const messages = assistantMessages();
-    const last = messages.at(-1);
-    const text = last?.innerText?.trim() ?? '';
-    // ChatGPT may recycle an existing assistant message node instead of adding
-    // another one. Detect a new OR changed assistant turn by identity and text,
-    // just as delivery acknowledgement does for user turns.
-    const changedAssistant = messages.some(node => {
-      const currentText = normalizePrompt(node.innerText || node.textContent || '');
-      return !!currentText && (!oldAssistantText.has(node) || normalizePrompt(oldAssistantText.get(node) ?? '') !== currentText);
-    });
-    if (changedAssistant && text && !responseSeen) {
+    // Only accept an assistant turn that follows the exact user message acknowledged above.
+    // This prevents an older assistant response from completing the wrong queued item.
+    const response = submittedUserTurn ? assistantResponseForUser(submittedUserTurn, oldAssistantText) : { text: '', changed: false };
+    const text = response.text;
+    if (response.changed && text && !responseSeen) {
       responseSeen = true;
-      trace('info', 'response.first-token', 'Assistant response appeared.', { assistantTurnCount: messages.length, firstTextLength: text.length, assistantNodeReused: messages.some(node => oldAssistantText.has(node) && normalizePrompt(oldAssistantText.get(node) ?? '') !== normalizePrompt(node.innerText || node.textContent || '')) });
+      trace('info', 'response.first-token', 'Assistant response for the acknowledged prompt appeared.', { itemId: item.id, userTurnText: expectedPrompt.slice(0, 160), responseLength: text.length });
     }
     const pageErrors = visibleChatGPTErrors();
     if (pageErrors.length) { trace('error', 'response.chatgpt-error', 'A visible ChatGPT error or limit message appeared during response generation.', { errors: JSON.stringify(pageErrors), responseSeen, assistantTurnCount: messages.length }); return 'uncertain'; }
@@ -658,9 +682,11 @@ async function startQueue() {
           await persist();
           break;
         }
-        trace('info', 'queue.item-complete', 'Queued prompt completed.', { itemId: item.id, index: state.currentIndex });
-        item.status = 'completed';
-        state.currentIndex++;
+        trace('info', 'queue.item-complete', 'Queued prompt completed and removed from the queue.', { itemId: item.id, remainingBeforeRemoval: state.items.length - 1 });
+        // Remove only after the matching user turn was acknowledged and its own
+        // assistant response reached a stable, non-generating state. The next
+        // item shifts into index 0 and becomes the visible top item.
+        state.items.splice(state.currentIndex, 1);
         await persist();
         if (pauseRequested || stopRequested) {
           state.status = stopRequested ? 'stopped' : 'paused';
