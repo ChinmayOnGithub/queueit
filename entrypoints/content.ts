@@ -139,7 +139,7 @@ function sendButton(): HTMLButtonElement | null {
   const chosen = candidates[0];
   trace('debug', 'delivery.send-discovery', chosen ? 'Send control candidate evaluated.' : 'No valid Send control found in expanded composer scopes.',
     { scopeCount: roots.length, candidates: candidates.length, candidateDetails: candidates.slice(0, 12).map(candidate => JSON.stringify({ scope: candidate.scope, tag: candidate.element.tagName, role: candidate.element.getAttribute('role'), label: candidate.label.slice(0, 120), testId: candidate.element.getAttribute('data-testid'), disabled: candidate.element.getAttribute('aria-disabled') === 'true' || ('disabled' in candidate.element && Boolean((candidate.element as HTMLButtonElement).disabled)), score: candidate.score })).join(' | '), composerTag: composer.tagName, composerRole: composer.getAttribute('role'), formFound: !!form });
-  return chosen?.element instanceof HTMLButtonElement ? chosen.element : null;
+  return chosen ? chosen.element as HTMLButtonElement : null;
 }
 function isGenerating(): boolean {
   // The native Stop button may be visually hidden while QueueIt's split control is shown.
