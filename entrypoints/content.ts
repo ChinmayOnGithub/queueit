@@ -38,6 +38,8 @@ let shadow: ShadowRoot | null = null;
 let cards: HTMLElement | null = null;
 let composerActions: HTMLElement | null = null;
 let composerActionsForComposer: HTMLElement | null = null;
+let queueitDispatching = false;
+const nativeSendDisabledState = new WeakMap<HTMLElement, boolean>();
 let observer: MutationObserver | null = null;
 let refreshTimer = 0;
 let routePromptOpen = false;
@@ -424,22 +426,38 @@ function syncTheme() {
   document.documentElement?.setAttribute('data-queueit-theme', theme);
 }
 
+function queueOwnsComposer(): boolean { return state.items.length > 0 || !!state.inFlight || running; }
+function syncNativeSendLock(locked: boolean) {
+  const button = sendButton();
+  if (!button) return;
+  if (locked) {
+    if (!nativeSendDisabledState.has(button)) nativeSendDisabledState.set(button, button.disabled || button.getAttribute('aria-disabled') === 'true');
+    button.disabled = true; button.setAttribute('aria-disabled', 'true'); button.setAttribute('data-queueit-locked', 'true');
+    button.title = 'QueueIt is active. Add this prompt to the queue instead.';
+  } else if (nativeSendDisabledState.has(button)) {
+    const wasDisabled = nativeSendDisabledState.get(button) ?? false;
+    button.disabled = wasDisabled;
+    if (wasDisabled) button.setAttribute('aria-disabled', 'true'); else button.removeAttribute('aria-disabled');
+    button.removeAttribute('data-queueit-locked'); nativeSendDisabledState.delete(button);
+  }
+}
 function ensureComposerActions() {
   if (!initialized) return;
   const form = composerForm();
   const composer = findComposer();
   if (!form || !composer) { composerActions?.remove(); composerActions = null; composerActionsForComposer = null; return; }
   const generating = isGenerating();
+  const queueLocked = queueOwnsComposer();
+  syncNativeSendLock(queueLocked && !queueitDispatching);
   const typed = !!readComposer(composer);
-  if (!shouldShowQueueAction(generating, typed)) { composerActions?.remove(); composerActions = null; composerActionsForComposer = null; return; }
+  if (!(typed && (generating || queueLocked))) { composerActions?.remove(); composerActions = null; composerActionsForComposer = null; return; }
   if (!composerActions?.isConnected || composerActionsForComposer !== composer) {
     composerActions?.remove();
     composerActions = document.createElement('div');
     composerActionsForComposer = composer;
     composerActions.id = 'queueit-composer-actions';
-    composerActions.innerHTML = '<button class="action-main" type="button">Queue</button><button class="action-send" type="button" title="Stop current response and send this prompt">Send now</button>';
+    composerActions.innerHTML = '<button class="action-main" type="button">Queue</button>';
     const main = composerActions.querySelector<HTMLButtonElement>('.action-main')!;
-    const sendNow = composerActions.querySelector<HTMLButtonElement>('.action-send')!;
     main.addEventListener('click', () => {
       const activeComposer = findComposer();
       if (!activeComposer) {
@@ -448,29 +466,12 @@ function ensureComposerActions() {
       }
       captureDraft(activeComposer);
     });
-    sendNow.addEventListener('click', () => {
-      const activeComposer = findComposer();
-      if (!activeComposer) {
-        trace('error', 'queue.send-now-composer-missing', 'Send now was clicked, but the active ChatGPT composer could not be found.');
-        return;
-      }
-      const text = readComposer(activeComposer);
-      const stop = stopButton();
-      if (!text || !stop) return;
-      setComposer(activeComposer, '');
-      stop.click();
-      addPrompt(text);
-      state.message = 'Stopping the current response. Your prompt is queued next.';
-      void persist();
-      void startQueue();
-    });
     const nativeStop = stopButton();
     const anchor = nativeStop?.parentElement ?? form;
     anchor.insertBefore(composerActions, nativeStop ?? null);
   }
   const hasText = !!readComposer(composer);
   composerActions.querySelector<HTMLButtonElement>('.action-main')!.disabled = !hasText;
-  composerActions.querySelector<HTMLButtonElement>('.action-send')!.disabled = !hasText || !stopButton();
 }
 function captureDraft(composer: HTMLElement) {
   if (!initialized) {
@@ -769,15 +770,18 @@ async function processItem(item: QueueItem): Promise<'completed' | 'not-sent' | 
   setComposer(composer, item.text);
   await sleep(300);
   const composerText = readComposer(composer);
-  const updated = sendButton();
+  let updated = sendButton();
   if (composerText !== item.text.trim()) { trace('error', 'delivery.composer-verify', 'Composer text did not match the queued prompt.', { expectedLength: item.text.trim().length, actualLength: composerText.length }); return 'not-sent'; }
   if (!updated) { trace('error', 'delivery.send-control', 'Send button disappeared after composer update.'); setComposer(composer, ''); return 'not-sent'; }
-  if (updated.disabled) { trace('error', 'delivery.send-control', 'Send button remained disabled after composer update.'); setComposer(composer, ''); return 'not-sent'; }
+  syncNativeSendLock(false);
+  updated = sendButton();
+  if (!updated || updated.disabled) { syncNativeSendLock(queueOwnsComposer()); trace('error', 'delivery.send-control', 'Send button remained disabled after QueueIt released its temporary lock.'); setComposer(composer, ''); return 'not-sent'; }
   trace('info', 'delivery.composer-verified', 'Composer text and send control verified.', { elapsedMs: Date.now() - startedAt });
   // A successful click is only an attempt. Do not acknowledge until the exact
   // prompt is visible in a user turn that is new or has changed since the snapshot.
   trace('info', 'delivery.submit-attempt', 'Dispatching click on ChatGPT send control.', { buttonTestId: updated.dataset.testid ?? null, buttonLabel: updated.getAttribute('aria-label'), buttonTitle: updated.title, buttonType: updated.type, disabled: updated.disabled, associatedWithComposerForm: updated.closest('form') === composer.closest('form'), promptLength: item.text.length });
-  updated.click();
+  queueitDispatching = true;
+  try { updated.click(); } finally { queueitDispatching = false; syncNativeSendLock(queueOwnsComposer()); }
   const submitAt = Date.now();
   let submittedUserTurn: HTMLElement | null = null;
   for (let i = 0; i < 80; i++) {
@@ -1062,13 +1066,26 @@ export default defineContentScript({
       if (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
       if (event.key !== 'Tab' && event.key !== 'Enter') return;
       const composer = findComposer();
-      if (!initialized || !composer || !(event.target instanceof Node) || !composer.contains(event.target) || !isGenerating()) return;
+      if (!initialized || !composer || !(event.target instanceof Node) || !composer.contains(event.target)) return;
       const text = readComposer(composer);
-      if (!text) return;
-      event.preventDefault();
-      event.stopPropagation();
-      event.stopImmediatePropagation();
-      captureDraft(composer);
+      if (!text || (!isGenerating() && !queueOwnsComposer())) return;
+      event.preventDefault(); event.stopPropagation(); event.stopImmediatePropagation(); captureDraft(composer);
+    }, true);
+    document.addEventListener('submit', event => {
+      const form = event.target;
+      if (!initialized || !(form instanceof HTMLFormElement) || form !== composerForm() || !queueOwnsComposer() || queueitDispatching) return;
+      event.preventDefault(); event.stopPropagation(); event.stopImmediatePropagation();
+      const composer = findComposer(); if (composer && readComposer(composer)) captureDraft(composer);
+      trace('info', 'queue.native-submit-blocked', 'Blocked native form submission because QueueIt owns the composer; prompt was routed into the queue.');
+    }, true);
+    document.addEventListener('click', event => {
+      if (!initialized || queueitDispatching || !queueOwnsComposer()) return;
+      const target = event.target instanceof Element ? event.target.closest<HTMLElement>('button, [role="button"], input[type="submit"]') : null;
+      if (!target || target.closest('#queueit-host')) return;
+      const native = sendButton(); if (!native || target !== native) return;
+      event.preventDefault(); event.stopPropagation(); event.stopImmediatePropagation();
+      const composer = findComposer(); if (composer && readComposer(composer)) captureDraft(composer);
+      trace('info', 'queue.native-send-blocked', 'Blocked a native Send click while QueueIt owns the composer.');
     }, true);
     window.addEventListener('pagehide', () => {
       observer?.disconnect();
