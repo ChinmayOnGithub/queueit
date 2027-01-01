@@ -33,6 +33,8 @@ jobs:
           path: .output/*-chrome.zip
           if-no-files-found: error
           retention-days: 14
+          include-hidden-files: true
+          include-hidden-files: true
 
       - name: Build Firefox (WXT default manifest target)
         run: bun run build:firefox
