@@ -1,5 +1,5 @@
 import { acknowledgeQueueItem, canSubmitNextPrompt, classifySubmitObservation, firstUnfinishedIndex, normalizePrompt, shouldShowQueueAction } from '../lib/delivery-contract';
-type ItemStatus = 'pending' | 'approval' | 'sending' | 'completed' | 'blocked';
+type ItemStatus = 'pending' | 'approval' | 'processing' | 'sending' | 'completed' | 'blocked';
 type QueueItem = { id: string; text: string; status: ItemStatus; reason?: string };
 type TraceLevel = 'debug' | 'info' | 'warn' | 'error';
 type TraceEntry = { at: number; level: TraceLevel; stage: string; message: string; elapsedMs?: number; meta?: Record<string, string | number | boolean | null> };
@@ -260,7 +260,8 @@ function escapeHtml(value: string) {
 }
 function statusText(item: QueueItem) {
   if (item.status === 'completed') return 'Sent';
-  if (item.status === 'sending') return 'Waiting for response';
+  if (item.status === 'processing') return 'Sending';
+  if (item.status === 'sending') return 'Processing';
   if (item.status === 'approval') return 'Awaiting approval';
   if (item.status === 'blocked') return 'Check delivery';
   return 'Queued';
@@ -317,7 +318,7 @@ function renderCards() {
     return `<section class="queue-card" data-id="${escapeHtml(item.id)}" data-current="${current}">
       <div class="card-head"><span class="number">${index + 1}</span><span class="summary">${escapeHtml(item.text.replace(/\s+/g, ' ').trim())}</span><span class="state">${statusText(item)}</span></div>
       <div class="expanded">${escapeHtml(item.text)}${item.reason ? `\n\n${escapeHtml(item.reason)}` : ''}</div>
-      ${item.status === 'sending' ? '' : `<div class="card-actions">${item.status === 'approval' ? '<button data-action="approve">Approve & send</button>' : ''}${item.status === 'blocked' ? '<button data-action="retry">I checked — retry</button>' : ''}<button data-action="edit">Edit</button><button class="delete" data-action="delete">Delete</button></div><div class="edit-box"><textarea aria-label="Edit queued prompt">${escapeHtml(item.text)}</textarea><div class="edit-actions"><button data-action="cancel">Cancel</button><button class="save" data-action="save">Save</button></div></div>`}
+      ${item.status === 'sending' || item.status === 'processing' ? '' : `<div class="card-actions">${item.status === 'approval' ? '<button data-action="approve">Approve & send</button>' : ''}${item.status === 'blocked' ? '<button data-action="retry">I checked — retry</button>' : ''}<button data-action="edit">Edit</button><button class="delete" data-action="delete">Delete</button></div><div class="edit-box"><textarea aria-label="Edit queued prompt">${escapeHtml(item.text)}</textarea><div class="edit-actions"><button data-action="cancel">Cancel</button><button class="save" data-action="save">Save</button></div></div>`}
     </section>`;
   }).join('');
   cards.querySelectorAll<HTMLElement>('.queue-card').forEach(card => {
@@ -474,7 +475,7 @@ function recalculateIndex() {
 function deleteItem(id: string) {
   const index = state.items.findIndex(item => item.id === id);
   const item = state.items[index];
-  if (!item || item.status === 'sending') return;
+  if (!item || item.status === 'sending' || item.status === 'processing') return;
   state.items.splice(index, 1);
   recalculateIndex();
   if (!state.items.length) { state.status = 'idle'; state.currentIndex = 0; state.message = 'Queue is empty.'; }
@@ -484,7 +485,7 @@ function deleteItem(id: string) {
 }
 function editItem(id: string, text: string) {
   const item = state.items.find(entry => entry.id === id);
-  if (!item || item.status === 'sending' || !text.trim()) return;
+  if (!item || item.status === 'sending' || item.status === 'processing' || !text.trim()) return;
   item.text = text.trim();
   if (item.status === 'blocked') { item.status = autoSend ? 'pending' : 'approval'; item.reason = undefined; if (state.status === 'blocked') state.status = 'paused'; }
   void persist();
@@ -682,6 +683,9 @@ async function waitForReady(expectedUrl: string): Promise<boolean> {
 }
 async function processItem(item: QueueItem): Promise<'completed' | 'not-sent' | 'uncertain'> {
   const startedAt = Date.now();
+  item.status = 'processing';
+  state.message = 'Preparing the next prompt for ChatGPT…';
+  await persist();
   const expectedUrl = state.conversationUrl ?? currentConversationUrl();
   trace('info', 'delivery.prepare', 'Preparing queued prompt.', { itemId: item.id, prompt: normalizePrompt(item.text).slice(0, 240), promptLength: item.text.length, conversation: expectedUrl });
   if (!isExpectedConversationActive(expectedUrl)) { trace('error', 'delivery.conversation', 'Conversation changed before submission.', { expectedUrl, actualUrl: currentConversationUrl(), visibleUserTurns: userMessages().length, visibleAssistantTurns: assistantMessages().length }); return 'not-sent'; }
@@ -734,11 +738,13 @@ async function processItem(item: QueueItem): Promise<'completed' | 'not-sent' | 
   trace('info', 'delivery.acknowledged', 'Matching user turn observed in conversation.', { itemId: item.id, prompt: expectedPrompt.slice(0, 240), acknowledgementMs: Date.now() - submitAt, userTurnCount: userMessages().length });
   item.status = 'sending';
   const acknowledgement = acknowledgeQueueItem(state.items, item.id);
-  if (acknowledgement.acknowledged) {
-    state.items = acknowledgement.pending;
-    state.currentIndex = 0;
-    state.inFlight = { id: item.id, text: item.text, acknowledgedAt: Date.now() };
+  if (!acknowledgement.acknowledged) {
+    trace('error', 'queue.acknowledged-item-missing', 'ChatGPT accepted a prompt but its queue item was no longer present; preserving it for manual review.', { itemId: item.id });
+    return 'uncertain';
   }
+  state.items = acknowledgement.pending;
+  state.currentIndex = 0;
+  state.inFlight = { id: item.id, text: item.text, acknowledgedAt: Date.now() };
   state.message = 'Prompt accepted by ChatGPT. Waiting for its response before sending the next prompt…';
   await persist();
   trace('info', 'response.wait-start', 'Waiting for the assistant response to this exact prompt.', { itemId: item.id, prompt: expectedPrompt.slice(0, 240), baselineAssistantTurns: oldAssistantText.size });
