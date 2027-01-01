@@ -475,7 +475,7 @@ function showConversationChangedPrompt(previousUrl: string, nextUrl: string) {
     } else {
       state.status = 'paused';
       state.message = 'Queue remains paused and bound to its previous conversation.';
-      trace('info', 'queue.kept-paused', 'User chose not to move the queue to the new conversation.', { originalConversation: state.conversationUrl, currentConversation: nextUrl });
+      trace('info', 'queue.kept-paused', 'User chose not to move the queue to the new conversation.', { originalConversation: state.conversationUrl ?? '', currentConversation: nextUrl });
       void persist();
     }
   }));
