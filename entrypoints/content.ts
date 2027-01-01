@@ -521,7 +521,9 @@ async function processItem(item: QueueItem): Promise<'completed' | 'not-sent' | 
   const send = sendButton();
   if (!composer) { trace('error', 'delivery.composer', 'Composer element was not found.'); return 'not-sent'; }
   if (!send) { trace('error', 'delivery.send-control', 'Send button was not found.'); return 'not-sent'; }
-  if (send.disabled) { trace('warn', 'delivery.send-control', 'Send button is disabled.'); return 'not-sent'; }
+  // ChatGPT disables Send while the composer is empty. This is expected before
+  // writing the queued prompt, so only validate the control after setComposer().
+  if (send.disabled) trace('debug', 'delivery.send-control', 'Send button is disabled before composer write; this is expected for an empty composer.');
   if (readComposer(composer)) { trace('warn', 'delivery.composer', 'Composer contains a user draft; refusing to overwrite it.'); return 'not-sent'; }
   // Snapshot both node identity and text before touching the composer. ChatGPT can
   // update/recycle a turn node in place, so a count-only check can miss a real send.
