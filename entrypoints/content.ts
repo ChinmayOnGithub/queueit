@@ -466,7 +466,7 @@ export default defineContentScript({
       boundTabId = typeof context?.tabId === 'number' ? context.tabId : null;
       stateKey = `queueit.state.tab.${boundTabId ?? 'fallback'}`;
       const settingsData = await browser.storage.local.get(SETTINGS_KEY);
-      const settings = settingsData[SETTINGS_KEY] as { theme?: 'auto' | 'light' | 'dark' } | undefined;
+      const settings = settingsData[SETTINGS_KEY] as { theme?: 'auto' | 'light' | 'dark'; autoSend?: boolean } | undefined;
       themeMode = settings?.theme ?? 'auto';
       autoSend = settings?.autoSend !== false;
       syncTheme();
@@ -495,7 +495,10 @@ export default defineContentScript({
         themeMode = settings?.theme ?? 'auto';
         autoSend = settings?.autoSend !== false;
         syncTheme();
-        if (autoSend && state.items.some(item => item.status === 'pending')) void startQueue();
+        if (autoSend) {
+          for (const item of state.items) if (item.status === 'approval') item.status = 'pending';
+          if (state.items.some(item => item.status === 'pending')) void startQueue();
+        }
       }
     });
     browser.runtime.onMessage.addListener((message: { type?: string; id?: string; text?: string }) => {
