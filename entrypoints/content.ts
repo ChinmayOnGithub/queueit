@@ -785,6 +785,14 @@ async function startQueue() {
       running = false;
       loop = null;
       renderCards();
+      // A prompt can be added while the worker is in its final persistence await.
+      // Its start request sees the old loop and returns, so drain any pending work
+      // after releasing the worker lock instead of leaving the queue stranded.
+      const pendingCount = state.items.filter(item => item.status === 'pending').length;
+      if (autoSend && !pauseRequested && !stopRequested && state.status !== 'blocked' && pendingCount > 0) {
+        trace('info', 'queue.worker-restart', 'Pending prompts remain after worker shutdown; restarting the queue worker.', { pendingCount, currentIndex: state.currentIndex });
+        void startQueue();
+      }
     }
   })();
 }
