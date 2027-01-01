@@ -101,35 +101,45 @@ function sendButton(): HTMLButtonElement | null {
   const composer = findComposer();
   if (!composer) return null;
   const form = composer.closest('form');
-  const scopes: Array<{ name: string; root: ParentNode | null }> = [
+  const roots: Array<{ name: string; root: ParentNode | null }> = [
     { name: 'composer-form', root: form },
     { name: 'composer-parent', root: form?.parentElement ?? composer.parentElement },
     { name: 'composer-region', root: composer.parentElement?.parentElement ?? null },
+    { name: 'composer-grand-region', root: composer.parentElement?.parentElement?.parentElement ?? null },
+    { name: 'document-fallback', root: document }
   ];
-  const seen = new Set<HTMLButtonElement>();
-  const candidates: Array<{ button: HTMLButtonElement; scope: string; score: number }> = [];
-  for (const scope of scopes) {
+  const seen = new Set<HTMLElement>();
+  const candidates: Array<{ element: HTMLElement; scope: string; score: number; label: string }> = [];
+  for (const scope of roots) {
     if (!scope.root) continue;
-    for (const button of Array.from(scope.root.querySelectorAll<HTMLButtonElement>('button'))) {
-      if (seen.has(button) || !button.isConnected) continue;
-      seen.add(button);
-      const label = buttonLabel(button);
-      const testId = (button.dataset.testid ?? '').toLowerCase();
-      if (/stop|voice|microphone|dictat|audio|record/.test(label + ' ' + testId)) continue;
-      const explicitSend = testId === 'send-button' || /(^|\\b)send(\\b|$)/.test(label);
-      if (!explicitSend && button.type !== 'submit') continue;
-      const rect = button.getBoundingClientRect();
-      const style = getComputedStyle(button);
+    const found = scope.root.querySelectorAll<HTMLElement>('button, [role="button"], input[type="submit"]');
+    for (const element of Array.from(found)) {
+      if (seen.has(element) || !element.isConnected || element.closest('#queueit-host')) continue;
+      seen.add(element);
+      const label = [
+        element.getAttribute('aria-label'), element.getAttribute('title'),
+        element.getAttribute('data-testid'), element.innerText, element.textContent,
+        element instanceof HTMLInputElement ? element.value : ''
+      ].filter(Boolean).join(' ').replace(/\\s+/g, ' ').trim().toLowerCase();
+      if (/stop|voice|microphone|dictat|audio|record|attach|upload|search|menu/.test(label)) continue;
+      const testId = (element.getAttribute('data-testid') ?? '').toLowerCase();
+      const explicitSend = testId === 'send-button' || /(^|\\b)(send|submit)(\\b|$)/.test(label) || /send|submit/.test(testId);
+      const submit = element instanceof HTMLButtonElement && element.type === 'submit' || element instanceof HTMLInputElement && element.type === 'submit';
+      if (!explicitSend && !submit) continue;
+      const rect = element.getBoundingClientRect();
+      const style = getComputedStyle(element);
       const visible = rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
-      const score = (explicitSend ? 100 : 20) + (form && button.closest('form') === form ? 30 : 0) + (visible ? 10 : 0) + (!button.disabled ? 5 : 0);
-      candidates.push({ button, scope: scope.name, score });
+      const disabled = element instanceof HTMLButtonElement ? element.disabled || element.getAttribute('aria-disabled') === 'true' : element.getAttribute('aria-disabled') === 'true';
+      const associated = !!form && (element.closest('form') === form || form.contains(element));
+      const score = (explicitSend ? 100 : 20) + (associated ? 35 : 0) + (visible ? 10 : 0) + (!disabled ? 5 : 0) - (scope.name === 'document-fallback' && !associated ? 25 : 0);
+      candidates.push({ element, scope: scope.name, score, label });
     }
   }
   candidates.sort((a, b) => b.score - a.score);
   const chosen = candidates[0];
-  trace('debug', 'delivery.send-discovery', chosen ? 'Send control candidate evaluated.' : 'No valid Send control found in composer scopes.',
-    { scopeCount: scopes.length, candidates: candidates.length, candidateDetails: candidates.slice(0, 8).map(c => ({ scope: c.scope, label: buttonLabel(c.button), testId: c.button.dataset.testid ?? '', type: c.button.type, disabled: c.button.disabled, score: c.score })).map(x => JSON.stringify(x)).join(' | ') });
-  return chosen?.button ?? null;
+  trace('debug', 'delivery.send-discovery', chosen ? 'Send control candidate evaluated.' : 'No valid Send control found in expanded composer scopes.',
+    { scopeCount: roots.length, candidates: candidates.length, candidateDetails: candidates.slice(0, 12).map(candidate => JSON.stringify({ scope: candidate.scope, tag: candidate.element.tagName, role: candidate.element.getAttribute('role'), label: candidate.label.slice(0, 120), testId: candidate.element.getAttribute('data-testid'), disabled: candidate.element.getAttribute('aria-disabled') === 'true' || ('disabled' in candidate.element && Boolean((candidate.element as HTMLButtonElement).disabled)), score: candidate.score })).join(' | '), composerTag: composer.tagName, composerRole: composer.getAttribute('role'), formFound: !!form });
+  return chosen?.element instanceof HTMLButtonElement ? chosen.element : null;
 }
 function isGenerating(): boolean {
   // The native Stop button may be visually hidden while QueueIt's split control is shown.
@@ -138,6 +148,37 @@ function isGenerating(): boolean {
 }
 function assistantMessages(): HTMLElement[] {
   return Array.from(document.querySelectorAll<HTMLElement>('[data-message-author-role="assistant"]'));
+}
+function visibleChatGPTErrors(): Array<{ kind: string; text: string }> {
+  const selectors = [
+    '[role="alert"]', '[data-testid*="error" i]', '[data-testid*="toast" i]',
+    '[class*="toast" i]', '[class*="error" i]', '[class*="banner" i]'
+  ];
+  const nodes = new Set<HTMLElement>();
+  for (const selector of selectors) {
+    document.querySelectorAll<HTMLElement>(selector).forEach(node => {
+      if (node.closest('#queueit-host')) return;
+      const rect = node.getBoundingClientRect();
+      const style = getComputedStyle(node);
+      if (rect.width <= 0 || rect.height <= 0 || style.display === 'none' || style.visibility === 'hidden') return;
+      nodes.add(node);
+    });
+  }
+  const patterns: Array<[string, RegExp]> = [
+    ['context-limit', /context (window|length|limit)|conversation is too long|start a new chat|too many messages|maximum context|token limit|ran out of context/i],
+    ['rate-limit', /rate limit|too many requests|try again later|limit reached/i],
+    ['network', /network error|connection (lost|error)|unable to connect|failed to fetch/i],
+    ['server', /internal server error|something went wrong|server error|error generating response/i],
+    ['policy-or-refusal', /can't help with that|cannot help with that|request was rejected|unable to comply/i]
+  ];
+  const results: Array<{ kind: string; text: string }> = [];
+  for (const node of nodes) {
+    const text = (node.innerText || node.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 500);
+    if (!text) continue;
+    const match = patterns.find(([, pattern]) => pattern.test(text));
+    if (match) results.push({ kind: match[0], text });
+  }
+  return results.slice(0, 8);
 }
 function userMessages(): HTMLElement[] {
   return Array.from(document.querySelectorAll<HTMLElement>('[data-message-author-role="user"]'));
@@ -391,7 +432,7 @@ async function processItem(item: QueueItem): Promise<'completed' | 'not-sent' | 
   const oldAssistants = assistantMessages().length;
   const expectedPrompt = normalizePrompt(item.text);
   if (!expectedPrompt) return 'not-sent';
-  trace('debug', 'delivery.composer-write', 'Writing prompt to composer.', { promptLength: item.text.length, composerTag: composer.tagName, contentEditable: composer.isContentEditable });
+  trace('debug', 'delivery.composer-write', 'Writing prompt to composer.', { promptLength: item.text.length, composerTag: composer.tagName, composerRole: composer.getAttribute('role'), contentEditable: composer.isContentEditable, conversation: expectedUrl, userTurnsBefore: oldUserText.size, assistantTurnsBefore: oldAssistants });
   setComposer(composer, item.text);
   await sleep(300);
   const composerText = readComposer(composer);
@@ -402,7 +443,7 @@ async function processItem(item: QueueItem): Promise<'completed' | 'not-sent' | 
   trace('info', 'delivery.composer-verified', 'Composer text and send control verified.', { elapsedMs: Date.now() - startedAt });
   // A successful click is only an attempt. Do not acknowledge until the exact
   // prompt is visible in a user turn that is new or has changed since the snapshot.
-  trace('info', 'delivery.submit-attempt', 'Dispatching click on ChatGPT send control.', { buttonTestId: updated.dataset.testid ?? null, buttonLabel: updated.getAttribute('aria-label') });
+  trace('info', 'delivery.submit-attempt', 'Dispatching click on ChatGPT send control.', { buttonTestId: updated.dataset.testid ?? null, buttonLabel: updated.getAttribute('aria-label'), buttonTitle: updated.title, buttonType: updated.type, disabled: updated.disabled, associatedWithComposerForm: updated.closest('form') === composer.closest('form'), promptLength: item.text.length });
   updated.click();
   const submitAt = Date.now();
   let submitted = false;
@@ -419,7 +460,8 @@ async function processItem(item: QueueItem): Promise<'completed' | 'not-sent' | 
     const composerAfter = findComposer();
     const remainingText = composerAfter ? readComposer(composerAfter) : '<composer-missing>';
     const observation = classifySubmitObservation({ clickDispatched: true, matchingUserTurn: false, composerEmpty: remainingText === '' });
-    trace(observation === 'ambiguous' ? 'error' : 'warn', 'delivery.ack-timeout', 'Send click was dispatched but no matching new user turn was observed.', { timeoutMs: Date.now() - submitAt, observation, composerAfter: remainingText === '' ? 'empty' : remainingText === '<composer-missing>' ? 'missing' : 'still-has-text', userTurnCountBefore: oldUserText.size, userTurnCountAfter: userMessages().length });
+    const pageErrors = visibleChatGPTErrors();
+    trace(observation === 'ambiguous' ? 'error' : 'warn', 'delivery.ack-timeout', 'Send click was dispatched but no matching new user turn was observed.', { timeoutMs: Date.now() - submitAt, observation, composerAfter: remainingText === '' ? 'empty' : remainingText === '<composer-missing>' ? 'missing' : 'still-has-text', userTurnCountBefore: oldUserText.size, userTurnCountAfter: userMessages().length, visiblePageErrors: JSON.stringify(pageErrors), url: location.href });
     return observation === 'ambiguous' ? 'uncertain' : 'not-sent';
   }
   trace('info', 'delivery.acknowledged', 'Matching user turn observed in conversation.', { acknowledgementMs: Date.now() - submitAt, userTurnCount: userMessages().length });
@@ -442,13 +484,15 @@ async function processItem(item: QueueItem): Promise<'completed' | 'not-sent' | 
     const last = messages.at(-1);
     const text = last?.innerText?.trim() ?? '';
     if (messages.length > oldAssistants && text && !responseSeen) { responseSeen = true; trace('info', 'response.first-token', 'Assistant response appeared.', { assistantTurnCount: messages.length, firstTextLength: text.length }); }
+    const pageErrors = visibleChatGPTErrors();
+    if (pageErrors.length) { trace('error', 'response.chatgpt-error', 'A visible ChatGPT error or limit message appeared during response generation.', { errors: JSON.stringify(pageErrors), responseSeen, assistantTurnCount: messages.length }); return 'uncertain'; }
     if (responseSeen && text && !isGenerating()) {
       if (text !== lastText) { lastText = text; stableAt = Date.now(); }
       else if (Date.now() - stableAt >= 2200) { trace('info', 'response.completed', 'Assistant response is stable and generation has stopped.', { totalMs: Date.now() - startedAt, responseLength: text.length }); return 'completed'; }
     } else { lastText = ''; stableAt = 0; }
     await sleep(350);
   }
-  trace('error', 'response.timeout', 'Assistant response did not reach a confirmed completed state.', { timeoutMs: Date.now() - startedAt, responseSeen });
+  trace('error', 'response.timeout', 'Assistant response did not reach a confirmed completed state.', { timeoutMs: Date.now() - startedAt, responseSeen, generating: isGenerating(), assistantTurnCount: assistantMessages().length, visiblePageErrors: JSON.stringify(visibleChatGPTErrors()), url: location.href });
   return 'uncertain';
 }
 async function startQueue() {
