@@ -80,7 +80,7 @@ function render() {
         ${state.message ? `<div class="note">${escapeHtml(state.message)}</div>` : ''}
       </div>
       <div class="bottom">
-        ${state.status === 'running' ? '<button class="tonal" data-act="pause">Pause after this response</button>' : '<button class="primary" data-act="start" ${!state.items.some(x=>x.status!=='completed') || state.status==='blocked' ? 'disabled' : ''}>${state.status==='paused' ? 'Resume queue' : 'Start queue'}</button>'}
+        ${state.status === 'running' ? '<button class="tonal" data-act="pause">Pause after this response</button>' : '<button class="primary" data-act="start" ${!state.items.some(x=>x.status!=="completed") || state.status==="blocked" ? "disabled" : ""}>${state.status==="paused" ? "Resume queue" : "Start queue"}</button>'}
         <button class="plain" data-act="stop" ${!count ? 'disabled' : ''}>Stop</button>
         ${state.status === 'blocked' ? '<button class="tonal" data-act="retry">I checked — retry</button>' : ''}
         <button class="plain" data-act="clear" ${state.status==='running' || !count ? 'disabled' : ''}>Clear</button>
