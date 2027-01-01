@@ -116,7 +116,7 @@ export default function App() {
       <p className="help">Each browser tab keeps its own queue. You can run queues in separate ChatGPT tabs at the same time. The popup only holds settings; prompt lists stay inside their chat tabs.</p>
     </section>
     <section className="settings-section diagnostics">
-      <div className="section-heading"><h2>Delivery diagnostics</h2><span>{trace.filter(entry => entry.level === 'error' && /^(delivery\\.|queue\\.)/.test(entry.stage)).length} delivery errors · {trace.length} events</span></div>
+      <div className="section-heading"><h2>Delivery diagnostics</h2><span>{trace.filter(entry => entry.level === 'error' && /^(delivery\.|queue\.)/.test(entry.stage)).length} delivery errors · {trace.length} events</span></div>
       <p className="help" aria-live="polite">{diagnosticStatus}</p>
       <div className="diagnostic-actions"><button type="button" onClick={exportDiagnostics} disabled={!trace.length}>Export trace (.json)</button><button type="button" onClick={() => { setTrace([]); setDiagnosticStatus('View cleared. Stored trace remains available in the chat tab.'); }}>Clear view</button></div>
       <div className="trace-list" aria-live="polite">{trace.length ? trace.slice(0, 30).map((entry, index) => <article className={`trace-entry trace-${entry.level}`} key={`${entry.at}-${index}`}><div><strong>{entry.stage}</strong><time>{new Date(entry.at).toLocaleTimeString()}</time></div><p>{entry.message}</p>{entry.elapsedMs !== undefined && <small>{entry.elapsedMs} ms</small>}</article>) : <p className="help">No trace events yet. Queue a prompt to collect a delivery trace.</p>}</div>
