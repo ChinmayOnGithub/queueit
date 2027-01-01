@@ -134,6 +134,20 @@ function ensureHost() {
   cards.className = 'queue-cards';
   shadow.append(style, cards);
   document.documentElement.append(host);
+  if (!document.getElementById('queueit-composer-style')) {
+    const pageStyle = document.createElement('style');
+    pageStyle.id = 'queueit-composer-style';
+    pageStyle.textContent = `
+      #queueit-composer-actions{display:flex;align-items:center;gap:0;margin:0 6px 0 4px;border-radius:9999px;overflow:hidden;background:#0d0d0d;color:#fff;height:36px;box-shadow:0 1px 3px #0002;flex:none;z-index:3}
+      #queueit-composer-actions[hidden]{display:none}
+      #queueit-composer-actions button{height:36px;border:0;background:transparent;color:#fff;font:600 13px/20px ui-sans-serif,-apple-system,system-ui,'Segoe UI',sans-serif;padding:0 13px;cursor:pointer}
+      #queueit-composer-actions .action-main{border-right:1px solid #ffffff44}
+      #queueit-composer-actions .action-send{padding:0 11px}
+      #queueit-composer-actions button:disabled{opacity:.5;cursor:not-allowed}
+      @media(prefers-color-scheme:dark){#queueit-composer-actions{background:#fff;color:#0d0d0d}#queueit-composer-actions button{color:#0d0d0d}#queueit-composer-actions .action-main{border-color:#0003}}
+    `;
+    (document.head ?? document.documentElement).append(pageStyle);
+  }
 }
 function renderCards() {
   if (!host?.isConnected) ensureHost();
@@ -176,14 +190,15 @@ function ensureComposerActions() {
     return;
   }
   const generating = isGenerating();
-  if (!generating) {
+  const typed = !!readComposer(composer).trim();
+  if (!generating || !typed) {
     composerActions?.remove();
     composerActions = null;
     return;
   }
   if (!composerActions?.isConnected) {
     composerActions = document.createElement('div');
-    composerActions.className = 'composer-actions';
+    composerActions.id = 'queueit-composer-actions';
     composerActions.innerHTML = '<button class="action-main" type="button">Queue</button><button class="action-send" type="button" title="Stop current response and send this prompt">Send now</button>';
     const main = composerActions.querySelector<HTMLButtonElement>('.action-main')!;
     const sendNow = composerActions.querySelector<HTMLButtonElement>('.action-send')!;
