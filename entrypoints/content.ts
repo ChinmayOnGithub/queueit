@@ -1,9 +1,9 @@
-import { canSubmitNextPrompt, classifySubmitObservation, firstUnfinishedIndex, normalizePrompt } from '../lib/delivery-contract';
+import { acknowledgeQueueItem, canSubmitNextPrompt, classifySubmitObservation, firstUnfinishedIndex, normalizePrompt, shouldShowQueueAction } from '../lib/delivery-contract';
 type ItemStatus = 'pending' | 'approval' | 'sending' | 'completed' | 'blocked';
 type QueueItem = { id: string; text: string; status: ItemStatus; reason?: string };
 type TraceLevel = 'debug' | 'info' | 'warn' | 'error';
 type TraceEntry = { at: number; level: TraceLevel; stage: string; message: string; elapsedMs?: number; meta?: Record<string, string | number | boolean | null> };
-type QueueState = { status: 'idle' | 'running' | 'paused' | 'stopped' | 'completed' | 'blocked'; items: QueueItem[]; currentIndex: number; message?: string; updatedAt: number; conversationUrl?: string };
+type QueueState = { status: 'idle' | 'running' | 'paused' | 'stopped' | 'completed' | 'blocked'; items: QueueItem[]; currentIndex: number; message?: string; updatedAt: number; conversationUrl?: string; inFlight?: { id: string; text: string; acknowledgedAt: number } };
 const SETTINGS_KEY = 'queueit.settings';
 let stateKey = 'queueit.state.unbound';
 let themeMode: 'auto' | 'light' | 'dark' = 'auto';
@@ -40,9 +40,6 @@ let composerActions: HTMLElement | null = null;
 let composerActionsForComposer: HTMLElement | null = null;
 let observer: MutationObserver | null = null;
 let refreshTimer = 0;
-let hiddenStopButton: HTMLButtonElement | null = null;
-
-let previousStopDisplay = '';
 let routePromptOpen = false;
 let routePromptElement: HTMLElement | null = null;
 let observedConversationUrl = location.href;
@@ -99,10 +96,25 @@ function findButton(root: ParentNode | null, selectors: string[], terms: string[
     return terms.some(term => label.includes(term));
   }) ?? null;
 }
+function isActionButtonVisible(button: HTMLButtonElement): boolean {
+  if (!button.isConnected || button.disabled || button.getAttribute('aria-disabled') === 'true') return false;
+  const rect = button.getBoundingClientRect();
+  const style = getComputedStyle(button);
+  return rect.width > 0 && rect.height > 0 && style.display !== 'none'
+    && style.visibility !== 'hidden' && Number(style.opacity || '1') > 0.01;
+}
 function stopButton(): HTMLButtonElement | null {
   const form = composerForm();
-  return findButton(form, ['button[data-testid="stop-button"]', 'button[data-testid*="stop" i]', 'button[aria-label*="stop" i]'], ['stop'])
-    ?? findButton(document, ['button[data-testid="stop-button"]', 'button[data-testid*="stop" i]', 'button[aria-label*="stop" i]', 'button[title*="stop" i]'], ['stop']);
+  const selectors = ['button[data-testid="stop-button"]', 'button[data-testid*="stop" i]', 'button[aria-label*="stop" i]', 'button[title*="stop" i]'];
+  const roots: ParentNode[] = [form, document].filter((root): root is ParentNode => !!root);
+  for (const root of roots) {
+    for (const selector of selectors) {
+      const candidate = Array.from(root.querySelectorAll<HTMLButtonElement>(selector))
+        .find(button => !button.closest('#queueit-host') && isActionButtonVisible(button));
+      if (candidate) return candidate;
+    }
+  }
+  return null;
 }
 function buttonLabel(button: HTMLButtonElement): string {
   return [button.getAttribute('aria-label'), button.getAttribute('title'), button.dataset.testid, button.innerText, button.textContent].filter(Boolean).join(' ').replace(/\\s+/g, ' ').trim().toLowerCase();
@@ -136,6 +148,7 @@ function sendButton(): HTMLButtonElement | null {
       const explicitSend = testId === 'send-button' || /(^|\\b)(send|submit)(\\b|$)/.test(label) || /send|submit/.test(testId);
       const submit = element instanceof HTMLButtonElement && element.type === 'submit' || element instanceof HTMLInputElement && element.type === 'submit';
       if (!explicitSend && !submit) continue;
+      if (element.closest('#queueit-composer-actions')) continue;
       const rect = element.getBoundingClientRect();
       const style = getComputedStyle(element);
       const visible = rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
@@ -152,7 +165,8 @@ function sendButton(): HTMLButtonElement | null {
   return chosen ? chosen.element as HTMLButtonElement : null;
 }
 function isGenerating(): boolean {
-  // The provider's Stop control is the primary live-generation signal.
+  // Only a live, visible, enabled provider Stop control counts. QueueIt never hides
+  // this control: a hidden stale node must not look like active generation.
   return !!stopButton();
 }
 function hasUnansweredUserTurn(): boolean {
@@ -260,7 +274,7 @@ function ensureHost() {
   const style = document.createElement('style');
   style.textContent = `
     :host{color-scheme:light;font-family:ui-sans-serif,-apple-system,system-ui,'Segoe UI',sans-serif}*{box-sizing:border-box}
-    .queue-cards{position:fixed;right:18px;bottom:18px;display:flex;flex-direction:column;align-items:flex-end;gap:8px;max-width:min(360px,calc(100vw - 24px));pointer-events:none}
+    .queue-cards{position:fixed;right:18px;bottom:18px;display:flex;flex-direction:column;align-items:flex-end;gap:8px;max-width:min(360px,calc(100vw - 24px));pointer-events:none}.active-prompt{pointer-events:auto;display:flex;align-items:center;gap:8px;max-width:320px;padding:7px 11px;border:1px solid #e8e8e8;border-radius:999px;background:#f7f7f7;color:#555;font-size:11px;line-height:16px;box-shadow:0 2px 10px #0001}.active-prompt span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.active-prompt strong{color:#16834a}.active-dot{width:7px;height:7px;border-radius:50%;background:#22a06b;flex:none}
     .queue-card{pointer-events:auto;width:320px;max-width:100%;background:#fff;color:#0d0d0d;border:1px solid #e8e8e8;border-radius:16px;box-shadow:0 6px 24px #0002;overflow:hidden}
     .card-head{display:flex;align-items:center;gap:8px;padding:9px 11px;min-height:40px}
     .number{display:grid;place-items:center;width:22px;height:22px;border-radius:9999px;background:#f3f3f3;color:#0d0d0d;font-size:12px;flex:none}
@@ -296,7 +310,8 @@ function renderCards() {
   if (!host?.isConnected) ensureHost();
   if (!cards) return;
   const visible = state.items.filter(item => item.status !== 'completed');
-  cards.innerHTML = visible.map(item => {
+  const active = state.inFlight ? `<div class="active-prompt"><span class="active-dot"></span><span><strong>Processing</strong> · ${escapeHtml(state.inFlight.text.replace(/\\s+/g, ' ').trim())}</span></div>` : '';
+  cards.innerHTML = active + visible.map(item => {
     const index = state.items.indexOf(item);
     const current = item.status === 'sending' || index === state.currentIndex;
     return `<section class="queue-card" data-id="${escapeHtml(item.id)}" data-current="${current}">
@@ -348,19 +363,15 @@ function syncTheme() {
   if (host) host.dataset.theme = theme;
   document.documentElement?.setAttribute('data-queueit-theme', theme);
 }
-function restoreNativeStop() {
-  if (hiddenStopButton?.isConnected) hiddenStopButton.style.display = previousStopDisplay;
-  hiddenStopButton = null;
-  previousStopDisplay = '';
-}
+
 function ensureComposerActions() {
   if (!initialized) return;
   const form = composerForm();
   const composer = findComposer();
-  if (!form || !composer) { composerActions?.remove(); composerActions = null; composerActionsForComposer = null; restoreNativeStop(); return; }
+  if (!form || !composer) { composerActions?.remove(); composerActions = null; composerActionsForComposer = null; return; }
   const generating = isGenerating();
   const typed = !!readComposer(composer);
-  if (!generating || !typed) { composerActions?.remove(); composerActions = null; composerActionsForComposer = null; restoreNativeStop(); return; }
+  if (!shouldShowQueueAction(generating, typed)) { composerActions?.remove(); composerActions = null; composerActionsForComposer = null; return; }
   if (!composerActions?.isConnected || composerActionsForComposer !== composer) {
     composerActions?.remove();
     composerActions = document.createElement('div');
@@ -394,13 +405,8 @@ function ensureComposerActions() {
       void startQueue();
     });
     const nativeStop = stopButton();
-    if (nativeStop) { hiddenStopButton = nativeStop; previousStopDisplay = nativeStop.style.display; nativeStop.style.display = 'none'; }
-    const anchor = nativeStop?.parentElement ?? sendButton()?.parentElement ?? form;
+    const anchor = nativeStop?.parentElement ?? form;
     anchor.insertBefore(composerActions, nativeStop ?? null);
-  }
-  const nativeStop = stopButton();
-  if (nativeStop && nativeStop !== hiddenStopButton) {
-    restoreNativeStop(); hiddenStopButton = nativeStop; previousStopDisplay = nativeStop.style.display; nativeStop.style.display = 'none';
   }
   const hasText = !!readComposer(composer);
   composerActions.querySelector<HTMLButtonElement>('.action-main')!.disabled = !hasText;
@@ -500,7 +506,8 @@ function isExpectedConversationActive(expectedUrl: string): boolean {
   } catch { return false; }
 }
 function pendingQueueItems(): QueueItem[] {
-  return state.items.filter(item => item.status !== 'completed');
+  const queued = state.items.filter(item => item.status !== 'completed');
+  return state.inFlight ? [{ id: state.inFlight.id, text: state.inFlight.text, status: 'sending' as const }, ...queued] : queued;
 }
 function closeRoutePrompt() {
   routePromptElement?.remove();
@@ -726,7 +733,13 @@ async function processItem(item: QueueItem): Promise<'completed' | 'not-sent' | 
   }
   trace('info', 'delivery.acknowledged', 'Matching user turn observed in conversation.', { itemId: item.id, prompt: expectedPrompt.slice(0, 240), acknowledgementMs: Date.now() - submitAt, userTurnCount: userMessages().length });
   item.status = 'sending';
-  state.message = 'Prompt sent. Waiting for ChatGPT response…';
+  const acknowledgement = acknowledgeQueueItem(state.items, item.id);
+  if (acknowledgement.acknowledged) {
+    state.items = acknowledgement.pending;
+    state.currentIndex = 0;
+    state.inFlight = { id: item.id, text: item.text, acknowledgedAt: Date.now() };
+  }
+  state.message = 'Prompt accepted by ChatGPT. Waiting for its response before sending the next prompt…';
   await persist();
   trace('info', 'response.wait-start', 'Waiting for the assistant response to this exact prompt.', { itemId: item.id, prompt: expectedPrompt.slice(0, 240), baselineAssistantTurns: oldAssistantText.size });
   let responseSeen = false;
@@ -754,7 +767,7 @@ async function processItem(item: QueueItem): Promise<'completed' | 'not-sent' | 
     if (pageErrors.length) { trace('error', 'response.chatgpt-error', 'A visible ChatGPT error or limit message appeared during response generation.', { errors: JSON.stringify(pageErrors), responseSeen, assistantTurnCount: assistantMessages().length }); return 'uncertain'; }
     if (responseSeen && text && !isGenerating() && !hasBusyGenerationIndicator()) {
       if (text !== lastText) { lastText = text; stableAt = Date.now(); }
-      else if (Date.now() - stableAt >= 2200) { trace('info', 'response.completed', 'The matching assistant response is stable and ChatGPT reports no active generation or busy state.', { totalMs: Date.now() - startedAt, responseLength: text.length, generationActive: isGenerating(), busy: hasBusyGenerationIndicator() }); return 'completed'; }
+      else if (Date.now() - stableAt >= 2200) { trace('info', 'response.completed', 'The matching assistant response is stable and ChatGPT reports no active generation or busy state.', { totalMs: Date.now() - startedAt, responseLength: text.length, generationActive: isGenerating(), busy: hasBusyGenerationIndicator() }); state.inFlight = undefined; state.message = state.items.length ? 'Response complete. Preparing the next queued prompt.' : 'All queued prompts are complete.'; await persist(); return 'completed'; }
     } else { lastText = ''; stableAt = 0; }
     await sleep(350);
   }
@@ -807,6 +820,12 @@ async function startQueue() {
         }
         const result = await processItem(item);
         if (result !== 'completed') {
+          const acceptedButUnfinished = state.inFlight?.id === item.id;
+          if (acceptedButUnfinished) {
+            state.inFlight = undefined;
+            if (!state.items.some(entry => entry.id === item.id)) state.items.unshift(item);
+            state.currentIndex = 0;
+          }
           if (result === 'not-sent' && (pauseRequested || stopRequested)) {
             item.status = 'pending';
             state.status = stopRequested ? 'stopped' : 'paused';
@@ -821,15 +840,14 @@ async function startQueue() {
               ? 'ChatGPT may have received this prompt, but completion was not confirmed. Check the conversation before retrying.'
               : 'QueueIt could not confirm that ChatGPT accepted the prompt. Check the composer and try again.';
           }
-          trace('error', result === 'uncertain' ? 'delivery.uncertain' : 'delivery.failed', item.reason ?? 'Delivery failed without a detailed reason.', { itemId: item.id, result });
+          trace('error', result === 'uncertain' ? 'delivery.uncertain' : 'delivery.failed', item.reason ?? 'Delivery failed without a detailed reason.', { itemId: item.id, result, acceptedButUnfinished });
           await persist();
           break;
         }
         trace('info', 'queue.item-complete', 'Queued prompt completed and removed from the queue.', { itemId: item.id, remainingBeforeRemoval: state.items.length - 1 });
-        // Remove only after the matching user turn was acknowledged and its own
-        // assistant response reached a stable, non-generating state. The next
-        // item shifts into index 0 and becomes the visible top item.
-        state.items.splice(state.currentIndex, 1);
+        // The acknowledged prompt already left the pending list. Its response
+        // was tracked separately as the one in-flight prompt; now the next item is first.
+        state.currentIndex = 0;
         await persist();
         if (pauseRequested || stopRequested) {
           state.status = stopRequested ? 'stopped' : 'paused';
@@ -901,7 +919,16 @@ export default defineContentScript({
         for (const item of state.items) {
           if (item.status === 'blocked' && !item.reason) item.reason = 'QueueIt could not confirm delivery. Check the conversation before retrying.';
         }
-        if (state.status === 'running') {
+        if (state.inFlight) {
+          const active = state.inFlight;
+          if (!state.items.some(item => item.id === active.id)) state.items.unshift({ id: active.id, text: active.text, status: 'blocked', reason: 'ChatGPT accepted this prompt, but the tab reloaded before its response was confirmed. Check the conversation before retrying.' });
+          else { const activeItem = state.items.find(item => item.id === active.id)!; activeItem.status = 'blocked'; activeItem.reason = 'ChatGPT accepted this prompt, but the tab reloaded before its response was confirmed. Check the conversation before retrying.'; }
+          state.inFlight = undefined;
+          state.currentIndex = 0;
+          state.status = 'blocked';
+          state.message = 'An accepted prompt was interrupted by a page reload. Check ChatGPT before retrying.';
+          void persist();
+        } else if (state.status === 'running') {
           state.status = 'blocked';
           const item = state.items[state.currentIndex];
           if (item && item.status !== 'completed') {
@@ -960,7 +987,9 @@ export default defineContentScript({
       return undefined;
     });
     observer = new MutationObserver(() => ensureComposerActions());
-    observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-label', 'disabled', 'data-testid'] });
+    observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-label', 'title', 'disabled', 'aria-disabled', 'aria-busy', 'data-testid', 'data-is-streaming', 'data-streaming', 'data-message-status', 'class', 'style'] });
+    document.addEventListener('input', () => ensureComposerActions(), true);
+    document.addEventListener('compositionend', () => ensureComposerActions(), true);
     refreshTimer = window.setInterval(() => { ensureComposerActions(); syncTheme(); handleConversationRouteChange(); }, 700);
     document.addEventListener('keydown', event => {
       if (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
@@ -977,7 +1006,6 @@ export default defineContentScript({
     window.addEventListener('pagehide', () => {
       observer?.disconnect();
       window.clearInterval(refreshTimer);
-      restoreNativeStop();
     }, { once: true });
   },
 });
