@@ -83,7 +83,7 @@ describe('acknowledged prompt leaves the pending queue', () => {
 
 
 describe('delivery contract: exact user-turn matching', () => {
-  test('matches the complete prompt after whitespace normalization', () => expect(isExactPromptMatch('two words', ' two\\nwords ')).toBe(true));
+  test('matches the complete prompt after whitespace normalization', () => expect(isExactPromptMatch('two words', ' two  words ')).toBe(true));
   test('does not match an older turn that merely contains the prompt', () => expect(isExactPromptMatch('nothing', 'nothing was sent earlier')).toBe(false));
   test('supports repeated identical prompts as separate queue entries', () => {
     expect(isExactPromptMatch('nothing', 'nothing')).toBe(true);
