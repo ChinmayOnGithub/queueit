@@ -18,10 +18,10 @@ export default function App() {
     });
     void browser.tabs.query({ active: true, currentWindow: true }).then(async ([tab]) => {
       const url = tab?.url ?? '';
-      if (url.startsWith('https://chatgpt.com/') || url.startsWith('https://chat.openai.com/')) {
+      if (tab?.id && (url.startsWith('https://chatgpt.com/') || url.startsWith('https://chat.openai.com/'))) {
         setSite('QueueIt is active in this ChatGPT tab.');
         try {
-          const result = await browser.tabs.sendMessage(tab.id!, { type: 'QUEUEIT_GET_THEME' }) as { theme?: 'light' | 'dark' };
+          const result = await browser.tabs.sendMessage(tab.id, { type: 'QUEUEIT_GET_THEME' }) as { theme?: 'light' | 'dark' };
           if (result?.theme) setPageTheme(result.theme);
         } catch { /* The page may need a reload after installing QueueIt. */ }
       } else {
