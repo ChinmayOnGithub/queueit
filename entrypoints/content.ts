@@ -206,8 +206,14 @@ function renderCards() {
       <div class="expanded">${escapeHtml(item.text)}${item.reason ? `\n\n${escapeHtml(item.reason)}` : ''}</div>
       ${item.status === 'sending' ? '' : `<div class="card-actions">${item.status === 'approval' ? '<button data-action="approve">Approve & send</button>' : ''}${item.status === 'blocked' ? '<button data-action="retry">I checked — retry</button>' : ''}<button data-action="edit">Edit</button><button class="delete" data-action="delete">Delete</button></div><div class="edit-box"><textarea aria-label="Edit queued prompt">${escapeHtml(item.text)}</textarea><div class="edit-actions"><button data-action="cancel">Cancel</button><button class="save" data-action="save">Save</button></div></div>`}
     </section>`;
-  }).join('') + `<section class="queue-card" data-diagnostics="true"><div class="card-head"><span class="number">i</span><span class="summary">${latestTrace ? `${escapeHtml(latestTrace.stage)} · ${escapeHtml(latestTrace.message)}` : 'Delivery diagnostics ready'}</span><span class="state">${traceEntries.filter(entry => entry.level === 'error').length} errors</span></div><div class="expanded">${traceEntries.slice(-12).reverse().map(entry => `${new Date(entry.at).toLocaleTimeString()} [${entry.level.toUpperCase()}] ${entry.stage}: ${entry.message}${entry.elapsedMs === undefined ? '' : ` (${entry.elapsedMs}ms)`}`).join('\\n')}</div></section>`;
+  }).join('') + `<section class="queue-card" data-diagnostics="true"><div class="card-head"><span class="number">i</span><span class="summary">${latestTrace ? `${escapeHtml(latestTrace.stage)} · ${escapeHtml(latestTrace.message)}` : 'Delivery diagnostics ready'}</span><span class="state">${traceEntries.filter(entry => entry.level === 'error' && /^(delivery\\.|queue\\.)/.test(entry.stage)).length} delivery errors</span></div><div class="expanded">${traceEntries.slice(-12).reverse().map(entry => `${new Date(entry.at).toLocaleTimeString()} [${entry.level.toUpperCase()}] ${entry.stage}: ${entry.message}${entry.elapsedMs === undefined ? '' : ` (${entry.elapsedMs}ms)`}`).join('\\n')}</div></section>`;
   cards.querySelectorAll<HTMLElement>('.queue-card').forEach(card => {
+    if (card.dataset.diagnostics === 'true') {
+      card.querySelector('.card-head')?.addEventListener('click', () => {
+        card.dataset.expanded = card.dataset.expanded === 'true' ? 'false' : 'true';
+      });
+      return;
+    }
     const item = state.items.find(entry => entry.id === card.dataset.id);
     if (!item) return;
     card.querySelector('.card-head')?.addEventListener('click', () => {
