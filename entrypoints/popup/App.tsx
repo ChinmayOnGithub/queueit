@@ -62,6 +62,24 @@ export default function App() {
     window.setTimeout(() => setSaved(false), 1400);
   }
 
+  async function copyDiagnostics() {
+    const payload = JSON.stringify({ exportedAt: new Date().toISOString(), tabId, extension: 'QueueIt', events: trace }, null, 2);
+    try {
+      await navigator.clipboard.writeText(payload);
+      setDiagnosticStatus('Diagnostics copied to clipboard.');
+    } catch {
+      const field = document.createElement('textarea');
+      field.value = payload;
+      field.style.position = 'fixed';
+      field.style.opacity = '0';
+      document.body.appendChild(field);
+      field.select();
+      const copied = document.execCommand('copy');
+      field.remove();
+      setDiagnosticStatus(copied ? 'Diagnostics copied to clipboard.' : 'Copy failed. Use Export JSON instead.');
+    }
+  }
+
   function exportDiagnostics() {
     const payload = { exportedAt: new Date().toISOString(), tabId, extension: 'QueueIt', trace };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
@@ -73,7 +91,7 @@ export default function App() {
   return <main>
     <header>
       <div className="brand-mark" aria-hidden="true">Q</div>
-      <div className="brand-copy"><h1>QueueIt</h1><p>Prompt queue for ChatGPT</p></div>
+      <div className="brand-copy"><h1>QueueIt</h1><p>Prompt queue</p></div>
       <span className="version">0.1.0</span>
     </header>
     <section className="status-panel" role="status"><span className="status-dot" /><p>{site}</p></section>
@@ -121,8 +139,8 @@ export default function App() {
     {activeTab === 'diagnostics' && <div className="tab-content diagnostics">
       <div className="section-heading"><h2>Delivery diagnostics</h2><span>{trace.filter(entry => entry.level === 'error' && /^(delivery\\.|queue\\.)/.test(entry.stage)).length} errors · {trace.length} events</span></div>
       <p className="help" aria-live="polite">{diagnosticStatus}</p>
-      <div className="diagnostic-actions"><button type="button" onClick={exportDiagnostics} disabled={!trace.length}>Export trace</button><button type="button" onClick={() => { setTrace([]); setDiagnosticStatus('View cleared. Stored trace remains available in the chat tab.'); }}>Clear view</button></div>
-      <div className="trace-list" aria-live="polite">{trace.length ? trace.slice(0, 30).map((entry, index) => <article className={`trace-entry trace-${entry.level}`} key={`${entry.at}-${index}`}><div><strong>{entry.stage}</strong><time>{new Date(entry.at).toLocaleTimeString()}</time></div><p>{entry.message}</p>{entry.elapsedMs !== undefined && <small>{entry.elapsedMs} ms</small>}</article>) : <p className="help">No trace events yet. Queue a prompt to collect a delivery trace.</p>}</div>
+      <div className="diagnostic-actions"><button type="button" onClick={() => void copyDiagnostics()} disabled={!trace.length}>Copy all</button><button type="button" onClick={exportDiagnostics} disabled={!trace.length}>Export JSON</button><button type="button" onClick={() => { setTrace([]); setDiagnosticStatus('View cleared. Stored trace remains available in the chat tab.'); }}>Clear view</button></div>
+      <div className="trace-list" aria-live="polite">{trace.length ? trace.slice(0, 250).map((entry, index) => <article className={`trace-entry trace-${entry.level}`} key={`${entry.at}-${index}`}><div><strong>{entry.stage}</strong><time>{new Date(entry.at).toLocaleTimeString()}</time></div><p>{entry.message}</p>{entry.meta && <pre>{JSON.stringify(entry.meta, null, 2)}</pre>}{entry.elapsedMs !== undefined && <small>{entry.elapsedMs} ms</small>}</article>) : <p className="help">No trace events yet. Queue a prompt to collect a delivery trace.</p>}</div>
     </div>}
     <footer><span>QueueIt · Runs locally in your browser</span><span>{saved ? 'Saved' : ''}</span></footer>
   </main>;
