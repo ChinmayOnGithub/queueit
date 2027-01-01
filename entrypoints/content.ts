@@ -5,6 +5,8 @@ const KEY = 'queueit.state';
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 let state: QueueState = { status: 'idle', items: [], currentIndex: 0, updatedAt: Date.now() };
 let running = false;
+let pauseRequested = false;
+let stopRequested = false;
 let loop: Promise<void> | null = null;
 let panelRoot: HTMLElement | null = null;
 let panelHost: HTMLElement | null = null;
@@ -125,7 +127,7 @@ function mountPanel() {
   shadow.append(style,panelRoot,launcher);document.documentElement.append(panelHost);render();
 }
 async function waitForReady():Promise<boolean>{
-  for(let i=0;i<600;i++){if(!running)return false;if(findComposer()&&!isGenerating()&&!readComposer(findComposer()!).trim())return true;await sleep(400);}
+  for(let i=0;i<600;i++){if(!running||pauseRequested||stopRequested)return false;if(findComposer()&&!isGenerating()&&!readComposer(findComposer()!).trim())return true;await sleep(400);}
   return false;
 }
 async function processItem(item:QueueItem):Promise<boolean>{
@@ -151,15 +153,16 @@ async function processItem(item:QueueItem):Promise<boolean>{
   return false;
 }
 async function startQueue(){
-  if(loop){return;}running=true;state.status='running';state.message='Queue is running.';await persist();
+  if(loop){return;}running=true;pauseRequested=false;stopRequested=false;state.status='running';state.message='Queue is running.';await persist();
   loop=(async()=>{
     try{
       while(running&&state.currentIndex<state.items.length){
         const item=state.items[state.currentIndex];if(!item)break;
         if(item.status==='completed'){state.currentIndex++;continue;}
         const ok=await processItem(item);
-        if(!ok){if(running){item.status='blocked';state.status='blocked';state.message='Queue stopped because ChatGPT readiness or completion could not be confirmed. Check the conversation before retrying.';}else{state.status='paused';state.message='Paused. The current prompt may have been sent; check ChatGPT before resuming.';}await persist();break;}
+        if(!ok){if(pauseRequested||stopRequested){state.status=stopRequested?'stopped':'paused';state.message='Paused before sending the next prompt.';item.status='pending';}else if(running){item.status='blocked';state.status='blocked';state.message='Queue stopped because ChatGPT readiness or completion could not be confirmed. Check the conversation before retrying.';}else{state.status='blocked';state.message='Queue interrupted. Check ChatGPT before retrying.';}await persist();break;}
         item.status='completed';state.currentIndex++;await persist();
+        if(pauseRequested||stopRequested){state.status=stopRequested?'stopped':'paused';state.message=stopRequested?'Stopped after the current response. Remaining prompts are saved.':'Paused after the current response.';await persist();break;}
       }
       if(running&&state.currentIndex>=state.items.length){state.status='completed';state.message='All prompts completed.';await persist();}
     }finally{running=false;loop=null;}
