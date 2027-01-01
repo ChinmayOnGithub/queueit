@@ -1,7 +1,7 @@
 export type TurnSnapshot = { identity: object; text: string };
 
 export function normalizePrompt(value: string): string {
-  return value.replace(/\\u00a0/g, ' ').replace(/\\s+/g, ' ').trim();
+  return value.replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
 /** True only when the expected prompt appears in a user turn that is new or changed. */
