@@ -166,20 +166,17 @@ function sendButton(): HTMLButtonElement | null {
 }
 type ConversationMessage = { node: HTMLElement; role: 'user' | 'assistant' };
 function collectMessageNodes(selectors: string[]): HTMLElement[] {
-  const nodes: HTMLElement[] = [];
-  const seen = new Set<HTMLElement>();
+  // Select one representation per message. Combining nested wrappers and their
+  // inner content nodes creates duplicate logical turns and breaks ordering.
   for (const selector of selectors) {
-    for (const node of Array.from(document.querySelectorAll<HTMLElement>(selector))) {
-      if (!node.isConnected || node.closest('#queueit-host') || seen.has(node)) continue;
-      seen.add(node);
-      nodes.push(node);
-    }
+    const nodes = Array.from(document.querySelectorAll<HTMLElement>(selector))
+      .filter(node => node.isConnected && !node.closest('#queueit-host'));
+    if (nodes.length) return [...new Set(nodes)];
   }
-  return nodes;
+  return [];
 }
 function userMessages(): HTMLElement[] {
-  // ChatGPT has multiple account-specific DOM generations. Keep the legacy
-  // author-role marker first, then the current app-shell message markers.
+  // Prefer one marker family at a time; never merge nested user wrappers.
   return collectMessageNodes([
     '[data-message-author-role="user"]',
     '[data-user-message-bubble="true"]',
@@ -195,14 +192,13 @@ function assistantMessages(): HTMLElement[] {
     '[data-content-search-unit-key$=":assistant"]',
     '[data-markdown-text-style="assistant-message"]'
   ]);
-  // In one current app-shell variant the role is on an h4, while the actual
-  // answer body is a sibling. Resolve the enclosing assistant search unit.
-  for (const roleNode of Array.from(document.querySelectorAll<HTMLElement>('[data-conversation-role="assistant"]'))) {
-    const unit = roleNode.closest<HTMLElement>('[data-chatgpt-search-unit-key$=":assistant"], [data-content-search-unit-key$=":assistant"]')
-      ?? roleNode.parentElement;
-    if (unit?.isConnected && !unit.closest('#queueit-host') && !nodes.includes(unit)) nodes.push(unit);
-  }
-  return nodes;
+  if (nodes.length) return nodes;
+  // Some app-shell builds expose the speaker role on an h4 and the answer in
+  // its sibling. Return the enclosing search unit/parent as one logical turn.
+  const units = Array.from(document.querySelectorAll<HTMLElement>('[data-conversation-role="assistant"]'))
+    .map(roleNode => roleNode.closest<HTMLElement>('[data-chatgpt-search-unit-key$=":assistant"], [data-content-search-unit-key$=":assistant"]') ?? roleNode.parentElement)
+    .filter((node): node is HTMLElement => !!node?.isConnected && !node.closest('#queueit-host'));
+  return [...new Set(units)];
 }
 function messageText(node: HTMLElement, role: 'user' | 'assistant'): string {
   const selectors = role === 'assistant'
