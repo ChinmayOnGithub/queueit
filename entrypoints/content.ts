@@ -94,9 +94,42 @@ function stopButton(): HTMLButtonElement | null {
   const form = composerForm();
   return findButton(form, ['button[data-testid="stop-button"]', 'button[data-testid*="stop" i]', 'button[aria-label*="stop" i]'], ['stop']);
 }
+function buttonLabel(button: HTMLButtonElement): string {
+  return [button.getAttribute('aria-label'), button.getAttribute('title'), button.dataset.testid, button.innerText, button.textContent].filter(Boolean).join(' ').replace(/\\s+/g, ' ').trim().toLowerCase();
+}
 function sendButton(): HTMLButtonElement | null {
-  const form = composerForm();
-  return findButton(form, ['button[data-testid="send-button"]', 'button[aria-label*="send" i]', 'button[title*="send" i]', 'button[type="submit"]'], ['send', 'submit']);
+  const composer = findComposer();
+  if (!composer) return null;
+  const form = composer.closest('form');
+  const scopes: Array<{ name: string; root: ParentNode | null }> = [
+    { name: 'composer-form', root: form },
+    { name: 'composer-parent', root: form?.parentElement ?? composer.parentElement },
+    { name: 'composer-region', root: composer.parentElement?.parentElement },
+  ];
+  const seen = new Set<HTMLButtonElement>();
+  const candidates: Array<{ button: HTMLButtonElement; scope: string; score: number }> = [];
+  for (const scope of scopes) {
+    if (!scope.root) continue;
+    for (const button of Array.from(scope.root.querySelectorAll<HTMLButtonElement>('button'))) {
+      if (seen.has(button) || !button.isConnected) continue;
+      seen.add(button);
+      const label = buttonLabel(button);
+      const testId = (button.dataset.testid ?? '').toLowerCase();
+      if (/stop|voice|microphone|dictat|audio|record/.test(label + ' ' + testId)) continue;
+      const explicitSend = testId === 'send-button' || /(^|\\b)send(\\b|$)/.test(label);
+      if (!explicitSend && button.type !== 'submit') continue;
+      const rect = button.getBoundingClientRect();
+      const style = getComputedStyle(button);
+      const visible = rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
+      const score = (explicitSend ? 100 : 20) + (form && button.closest('form') === form ? 30 : 0) + (visible ? 10 : 0) + (!button.disabled ? 5 : 0);
+      candidates.push({ button, scope: scope.name, score });
+    }
+  }
+  candidates.sort((a, b) => b.score - a.score);
+  const chosen = candidates[0];
+  trace('debug', 'delivery.send-discovery', chosen ? 'Send control candidate evaluated.' : 'No valid Send control found in composer scopes.',
+    { scopeCount: scopes.length, candidates: candidates.length, candidateDetails: candidates.slice(0, 8).map(c => ({ scope: c.scope, label: buttonLabel(c.button), testId: c.button.dataset.testid ?? '', type: c.button.type, disabled: c.button.disabled, score: c.score })).map(x => JSON.stringify(x)).join(' | ') });
+  return chosen?.button ?? null;
 }
 function isGenerating(): boolean {
   // The native Stop button may be visually hidden while QueueIt's split control is shown.
@@ -566,8 +599,15 @@ export default defineContentScript({
         }
       }
     });
-    window.addEventListener('error', event => trace('error', 'runtime.window-error', event.message || 'Uncaught page error observed.', { filename: event.filename, line: event.lineno, column: event.colno }));
-    window.addEventListener('unhandledrejection', event => trace('error', 'runtime.unhandled-rejection', 'Unhandled promise rejection observed.', { reason: event.reason instanceof Error ? `${event.reason.name}: ${event.reason.message}` : String(event.reason) }));
+    window.addEventListener('error', event => {
+      const message = event.message || 'Uncaught page error observed.';
+      if (/ResizeObserver loop (completed with undelivered notifications|limit exceeded)/i.test(message)) {
+        trace('debug', 'host-page.resize-observer', 'Ignored benign host-page ResizeObserver notification.', { filename: event.filename, line: event.lineno });
+        return;
+      }
+      trace('warn', 'host-page.window-error', message, { filename: event.filename, line: event.lineno, column: event.colno });
+    });
+    window.addEventListener('unhandledrejection', event => trace('warn', 'host-page.unhandled-rejection', 'Unhandled promise rejection observed on the host page.', { reason: event.reason instanceof Error ? `${event.reason.name}: ${event.reason.message}` : String(event.reason) }));
     browser.runtime.onMessage.addListener((message: { type?: string; id?: string; text?: string }) => {
       if (message?.type === 'QUEUEIT_GET_THEME') return Promise.resolve({ theme: detectChatGPTTheme() });
       if (message?.type === 'QUEUEIT_GET_DIAGNOSTICS') return Promise.resolve({ trace: traceEntries.slice(-250), state: { status: state.status, message: state.message, itemCount: state.items.length, currentIndex: state.currentIndex } });
