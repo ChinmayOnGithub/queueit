@@ -676,7 +676,7 @@ async function startQueue() {
     return;
   }
   state.conversationUrl ??= currentConversationUrl();
-  if (state.currentIndex >= state.items.length || state.items[state.currentIndex]?.status === 'completed' || state.items[state.currentIndex]?.status === 'blocked') recalculateIndex();
+  if (state.currentIndex >= state.items.length || state.items[state.currentIndex]?.status === 'completed') recalculateIndex();
   trace('info', 'queue.worker-started', 'Queue worker accepted the start request.', { itemCount: state.items.length, currentIndex: state.currentIndex, currentItemId: state.items[state.currentIndex]?.id ?? null, currentItemStatus: state.items[state.currentIndex]?.status ?? null, conversation: state.conversationUrl });
   running = true;
   pauseRequested = false;
