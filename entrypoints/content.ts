@@ -1,4 +1,4 @@
-import { classifySubmitObservation, hasMatchingNewUserTurn, normalizePrompt } from '../lib/delivery-contract';
+import { classifySubmitObservation, normalizePrompt } from '../lib/delivery-contract';
 type ItemStatus = 'pending' | 'approval' | 'sending' | 'completed' | 'blocked';
 type QueueItem = { id: string; text: string; status: ItemStatus; reason?: string };
 type TraceLevel = 'debug' | 'info' | 'warn' | 'error';
@@ -527,10 +527,27 @@ function handleConversationRouteChange() {
 }
 
 async function waitForReady(expectedUrl: string): Promise<boolean> {
+  let stableResponseText = '';
+  let stableSince = 0;
   for (let i = 0; i < 900; i++) {
     if (!running || pauseRequested || stopRequested || currentConversationUrl() !== expectedUrl) return false;
     const composer = findComposer();
-    if (composer && !isGenerating() && !hasUnansweredUserTurn() && !readComposer(composer)) return true;
+    const generating = isGenerating();
+    const unanswered = hasUnansweredUserTurn();
+    const composerEmpty = !!composer && !readComposer(composer);
+    if (composer && !generating && !unanswered && composerEmpty) {
+      const latestUserExists = userMessages().length > 0;
+      if (!latestUserExists) return true;
+      const latestAssistantText = normalizePrompt(assistantMessages().at(-1)?.innerText || assistantMessages().at(-1)?.textContent || '');
+      // If the Stop control is briefly absent during a UI transition, require the
+      // existing answer to remain unchanged before treating the chat as idle.
+      if (!latestAssistantText) { stableResponseText = ''; stableSince = 0; }
+      else if (latestAssistantText !== stableResponseText) { stableResponseText = latestAssistantText; stableSince = Date.now(); }
+      else if (Date.now() - stableSince >= 2200) return true;
+    } else {
+      stableResponseText = '';
+      stableSince = 0;
+    }
     await sleep(350);
   }
   return false;
