@@ -14,7 +14,7 @@ let draftBox: HTMLTextAreaElement | null = null;
 
 async function persist() { state.updatedAt = Date.now(); await browser.storage.local.set({ [KEY]: state }); render(); }
 function findComposer(): HTMLElement | null {
-  return document.querySelector<HTMLElement>('#prompt-textarea[contenteditable="true"], [data-testid="prompt-textarea"][contenteditable="true"], textarea#prompt-textarea, [contenteditable="true"][data-placeholder]');
+  return document.querySelector<HTMLElement>('#prompt-textarea, [data-testid="prompt-textarea"], form [contenteditable="true"][role="textbox"], form textarea');
 }
 function readComposer(el: HTMLElement): string { return el instanceof HTMLTextAreaElement ? el.value : (el.innerText || el.textContent || ''); }
 function writeComposer(el: HTMLElement, value: string) {
@@ -29,13 +29,13 @@ function writeComposer(el: HTMLElement, value: string) {
   el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value }));
 }
 function stopButton(): HTMLElement | null {
-  return document.querySelector<HTMLElement>('[data-testid="stop-button"], button[aria-label*="Stop generating"], button[aria-label*="Stop streaming"], button[aria-label="Stop"]');
+  return document.querySelector<HTMLElement>('[data-testid="stop-button"], [data-testid*="stop" i], button[aria-label*="stop" i], button[title*="stop" i]');
 }
 function sendButton(): HTMLButtonElement | null {
-  return document.querySelector<HTMLButtonElement>('[data-testid="send-button"], button[aria-label="Send prompt"], button[aria-label="Send message"]');
+  const composer=findComposer(); const form=composer?.closest('form'); return form?.querySelector<HTMLButtonElement>('button[data-testid*="send" i], button[aria-label*="send" i], button[type="submit"]') ?? document.querySelector<HTMLButtonElement>('[data-testid*="send" i], button[aria-label*="send" i]');
 }
 function assistantMessages(): HTMLElement[] { return Array.from(document.querySelectorAll<HTMLElement>('[data-message-author-role="assistant"]')); }
-function isGenerating() { return !!stopButton(); }
+function isGenerating() { return !!stopButton() || !!document.querySelector('[data-testid*="streaming" i]'); }
 function statusLabel() {
   if (state.status === 'running') return 'Running';
   if (state.status === 'paused') return 'Paused';
@@ -72,7 +72,7 @@ function render() {
     <div class="qi">
       <div class="top"><div class="mark">Q</div><div><div class="brand">QueueIt</div><div class="sub">Prompt queue</div></div><div class="spacer"></div><button class="close" data-act="hide" title="Close">×</button></div>
       <div class="body">
-        <div class="status"><span class="dot ${state.status === 'running' ? 'live' : ''}"></span><b>${statusLabel()}</b><span>·</span><span>${done} of ${count} complete</span></div>
+        <div class="status"><span class="dot ${state.status === 'running' ? 'live' : ''}"></span><b>${statusLabel()}</b><span>·</span><span>${done} of ${count} complete</span></div><div class="sub" data-page-status>Checking ChatGPT…</div>
         <textarea id="qi-draft" placeholder="Add a follow-up prompt…"></textarea>
         <div class="actions"><button class="primary" data-act="add">Add to queue</button><span class="sub">Tip: press Tab in ChatGPT's composer while it is responding.</span></div>
         <div class="listhead"><span>Up next</span><span class="sub">${count} prompts</span></div>
@@ -115,6 +115,7 @@ function addPrompt(text: string) {
 }
 function mountPanel() {
   if(panelHost?.isConnected)return;
+  if(!document.documentElement)return;
   panelHost=document.createElement('div');
   panelHost.id='queueit-host';
   panelHost.style.cssText='position:fixed;right:18px;bottom:18px;z-index:2147483647;font-family:system-ui;';
@@ -169,14 +170,15 @@ async function startQueue(){
   })();
 }
 export default defineContentScript({
-  matches:['https://chatgpt.com/*'],
+  matches:['https://chatgpt.com/*','https://chat.openai.com/*'],
+  runAt:'document_idle',
   main(){
     void browser.storage.local.get(KEY).then(data=>{const saved=data[KEY] as QueueState|undefined;if(saved){state=saved;if(state.status==='running'){state.status='blocked';state.message='Queue was interrupted by a reload. Check ChatGPT before retrying.';const item=state.items[state.currentIndex];if(item&&item.status!=='completed')item.status='blocked';void persist();}}mountPanel();});
-    if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',mountPanel,{once:true});else mountPanel();
+    const ensureMounted=()=>{if(document.documentElement)mountPanel();}; ensureMounted(); if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',ensureMounted,{once:true}); const observer=new MutationObserver(()=>{if(!panelHost?.isConnected)ensureMounted();}); if(document.documentElement)observer.observe(document.documentElement,{childList:true}); window.setTimeout(()=>observer.disconnect(),10000); window.setInterval(()=>{if(panelRoot){const el=panelRoot.querySelector<HTMLElement>('[data-page-status]');if(el)el.textContent=!findComposer()?'ChatGPT input not found':isGenerating()?'ChatGPT is responding':'ChatGPT is ready';}},1200);
     document.addEventListener('keydown',event=>{
       if(event.key!=='Tab'||event.shiftKey||event.ctrlKey||event.altKey||event.metaKey)return;
       const target=event.target as HTMLElement|null;
-      if(!target||!target.matches('#prompt-textarea,[data-testid="prompt-textarea"],[contenteditable="true"]'))return;
+      if(!target||!target.matches('#prompt-textarea,[data-testid="prompt-textarea"],form [contenteditable="true"][role="textbox"],form textarea'))return;
       if(!isGenerating())return;
       const text=readComposer(target).trim();if(!text)return;
       event.preventDefault();event.stopPropagation();addPrompt(text);writeComposer(target,'');
